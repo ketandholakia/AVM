@@ -1,0 +1,8 @@
+* text=auto
+*.pas text eol=crlf
+*.dpr text eol=crlf
+*.dproj text eol=crlf
+*.dfm text eol=crlf
+*.cmd text eol=crlf
+*.sql text eol=lf
+*.md text eol=lf

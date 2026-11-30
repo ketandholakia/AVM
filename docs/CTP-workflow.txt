@@ -1,0 +1,30 @@
+CTP / Gang jobs
+
+From an order:
+1. Select artwork/job rows with Ctrl+click in Orders and artwork, or in an open order.
+2. Click CTP / Gang... or right-click and choose CTP / Gang jobs...
+3. Create new CTP... or select an existing draft and choose Add selected jobs to draft...
+4. Enter Ups / Positions for every artwork. Only current approved versions can be assigned.
+
+From Work > CTP / Gang jobs:
+Create new CTP... reserves an empty numbered draft. Use Add approved jobs... to combine jobs from different orders.
+The number uses the signed-in username in uppercase, database calendar year, and a sequence starting at 0001 each 1 January per username.
+For example: KETAN-2027-0001. Signing in as admin produces ADMIN-year-sequence.
+
+Prepare the set:
+Select CMYK plates and enter additional Pantone references separated by commas. Each reference adds one plate.
+Save sheet size, machine and notes. Artwork files... opens the exact assigned artwork version for copying source/proof files.
+Prepare the gang layout manually and attach the PDF named exactly as the CTP number, e.g. KETAN-2027-0001.pdf.
+Changing layout details, assignments or Ups clears the attached gang PDF; attach the updated PDF before finalizing.
+
+Finalize set freezes artwork assignments, Ups, layout details and PDF.
+Record plate output records completion of the full plate set. This does not change job production stages or bypass production requirements.
+If artwork or approval changes, the set shows review alerts. Review alerts block finalizing and plate output.
+A finalized set requiring different artwork should be cancelled with a reason and replaced with a new numbered set.
+Draft assignments can be removed and re-added to select the newly approved version.
+A job can appear in several CTP sets. History records preparation, attachments, status changes and the acting user.
+
+Permissions:
+ctp.manage: create/edit drafts, attach PDFs and cancel draft/finalized sets.
+ctp.output: finalize sets and record plate output.
+These are initially assigned to roles that already have stage.change and can be adjusted through the existing ACL screens.

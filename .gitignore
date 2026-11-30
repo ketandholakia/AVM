@@ -1,0 +1,46 @@
+# Local configuration, customer files and database backups
+*.ini
+.env
+.env.*
+!.env.example
+/artwork-files/
+/backups/
+*.fdb
+*.gdb
+*.fbk
+*.nbk
+*.sqlite*
+
+# Build output and local diagnostics
+/build/
+/tmp/
+/Win32/
+/Win64/
+*.exe
+*.dll
+*.bpl
+*.dcp
+*.dcu
+*.obj
+*.o
+*.map
+*.tds
+*.drc
+*.rsm
+*.log
+*.identcache
+*.stat
+*.dsk
+*.local
+*.~*
+__history/
+__recovery/
+
+# Workspace tools and throwaway root-level harnesses
+/.commandcode/
+/.vs/
+/.idea/
+/repro.*
+/testhash.*
+/buildtest.cmd
+/dbgbuild.cmd

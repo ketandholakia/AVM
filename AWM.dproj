@@ -1,0 +1,166 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{A11A0041-9B7B-4E8F-B7F2-9B0E0D4A1001}</ProjectGuid>
+        <MainSource>AWM.dpr</MainSource>
+        <ProjectVersion>20.3</ProjectVersion>
+        <FrameworkType>VCL</FrameworkType>
+        <Config Condition="'$(Config)'==''">Debug</Config>
+        <Platform Condition="'$(Platform)'==''">Win32</Platform>
+        <ProjectName Condition="'$(ProjectName)'==''">AWM</ProjectName>
+        <TargetedPlatforms>1</TargetedPlatforms>
+        <AppType>Application</AppType>
+        <Base>True</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Base' or '$(Base)'!=''">
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win32' and '$(Base)'=='true') or '$(Base_Win32)'!=''">
+        <Base_Win32>true</Base_Win32>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win64' and '$(Base)'=='true') or '$(Base_Win64)'!=''">
+        <Base_Win64>true</Base_Win64>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Debug' or '$(Cfg_1)'!=''">
+        <Cfg_1>true</Cfg_1>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win32' and '$(Cfg_1)'=='true') or '$(Cfg_1_Win32)'!=''">
+        <Cfg_1_Win32>true</Cfg_1_Win32>
+        <CfgParent>Cfg_1</CfgParent>
+        <Cfg_1>true</Cfg_1>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win64' and '$(Cfg_1)'=='true') or '$(Cfg_1_Win64)'!=''">
+        <Cfg_1_Win64>true</Cfg_1_Win64>
+        <CfgParent>Cfg_1</CfgParent>
+        <Cfg_1>true</Cfg_1>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Config)'=='Release' or '$(Cfg_2)'!=''">
+        <Cfg_2>true</Cfg_2>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win32' and '$(Cfg_2)'=='true') or '$(Cfg_2_Win32)'!=''">
+        <Cfg_2_Win32>true</Cfg_2_Win32>
+        <CfgParent>Cfg_2</CfgParent>
+        <Cfg_2>true</Cfg_2>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win64' and '$(Cfg_2)'=='true') or '$(Cfg_2_Win64)'!=''">
+        <Cfg_2_Win64>true</Cfg_2_Win64>
+        <CfgParent>Cfg_2</CfgParent>
+        <Cfg_2>true</Cfg_2>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Base)'!=''">
+        <DCC_DcuOutput>.\$(Platform)\$(Config)</DCC_DcuOutput>
+        <DCC_ExeOutput>.\$(Platform)\$(Config)</DCC_ExeOutput>
+        <SanitizedProjectName>AWM</SanitizedProjectName>
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+        <VerInfo_Keys>CompanyName=;FileDescription=AWM Order Artwork Prepress;FileVersion=0.1.0.0;InternalName=AWM;LegalCopyright=;LegalTrademarks=;OriginalFilename=AWM.exe;ProgramID=com.embarcadero.AWM;ProductName=AWM;ProductVersion=0.1.0.0;Comments=</VerInfo_Keys>
+        <VerInfo_Locale>1033</VerInfo_Locale>
+        <SanitizedProjectName>AWM</SanitizedProjectName>
+        <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;$(DCC_Namespace)</DCC_Namespace>
+        <DCC_UnitSearchPath>common;datamodules;forms;repo;svc;ui;third_party\VittixDBGrid\source</DCC_UnitSearchPath>
+        <DCC_ResourceSearchPath>.\</DCC_ResourceSearchPath>
+        <DCC_DebugDCUs>false</DCC_DebugDCUs>
+        <DCC_Optimize>true</DCC_Optimize>
+        <DCC_GenerateStackFrames>false</DCC_GenerateStackFrames>
+        <DCC_MapFile>0</DCC_MapFile>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_1)'!=''">
+        <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
+        <DCC_DebugDCUs>true</DCC_DebugDCUs>
+        <DCC_Optimize>false</DCC_Optimize>
+        <DCC_GenerateStackFrames>true</DCC_GenerateStackFrames>
+        <DCC_DebugInfoInExe>true</DCC_DebugInfoInExe>
+        <DCC_IntegerOverflowCheck>true</DCC_IntegerOverflowCheck>
+        <DCC_RangeChecking>true</DCC_RangeChecking>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_2)'!=''">
+        <DCC_Optimize>true</DCC_Optimize>
+        <DCC_DebugInfoInExe>false</DCC_DebugInfoInExe>
+        <DCC_StackFrames>false</DCC_StackFrames>
+    </PropertyGroup>
+    <ItemGroup>
+        <DelphiCompile Include="AWM.dpr">
+            <MainSource>MainSource</MainSource>
+        </DelphiCompile>
+        <DCCReference Include="datamodules\dmDB.pas"/>
+        <DCCReference Include="datamodules\dmSession.pas"/>
+        <DCCReference Include="common\uHash.pas"/>
+        <DCCReference Include="common\uFormat.pas"/>
+        <DCCReference Include="common\uCustomers.pas"/>
+        <DCCReference Include="common\uJobs.pas"/>
+        <DCCReference Include="common\uArtwork.pas"/>
+        <DCCReference Include="common\uCTP.pas" />
+        <DCCReference Include="forms\frmCTP.pas" />
+        <DCCReference Include="common\uProofs.pas"/>
+        <DCCReference Include="common\uProduction.pas"/>
+        <DCCReference Include="common\uAdmin.pas"/>
+        <DCCReference Include="common\uMasters.pas"/>
+        <DCCReference Include="common\uReports.pas"/>
+        <DCCReference Include="common\uOrders.pas"/>
+        <DCCReference Include="common\uRework.pas"/>
+        <DCCReference Include="common\uTooling.pas"/>
+        <DCCReference Include="common\uDocuments.pas"/>
+        <DCCReference Include="common\uOrderCopy.pas"/>
+        <DCCReference Include="common\uBackup.pas"/>
+        <DCCReference Include="common\uOverview.pas"/>
+        <DCCReference Include="common\uJobTicket.pas"/>
+        <DCCReference Include="common\uDispatchNote.pas"/>
+        <DCCReference Include="forms\frmDispatchNote.pas"/>
+        <DCCReference Include="common\uCustomerHistory.pas"/>
+        <DCCReference Include="forms\frmCustomerHistory.pas"/>
+        <DCCReference Include="common\uJobActivity.pas"/>
+        <DCCReference Include="common\uOrderBrowser.pas"/>
+        <DCCReference Include="common\uAppMenus.pas"/>
+        <DCCReference Include="common\uAWMGrid.pas"/>
+        <DCCReference Include="common\uUserACL.pas"/>
+        <DCCReference Include="forms\frmUserACL.pas"/>
+        <DCCReference Include="forms\frmJobActivity.pas"/>
+        <DCCReference Include="forms\frmJobTicket.pas"/>
+        <DCCReference Include="forms\frmOverview.pas"/>
+        <DCCReference Include="forms\frmBackup.pas"/>
+        <DCCReference Include="forms\frmOrderCopy.pas"/>
+        <DCCReference Include="forms\frmDocuments.pas"/>
+        <DCCReference Include="forms\frmTooling.pas"/>
+        <DCCReference Include="forms\frmRework.pas"/>
+        <DCCReference Include="forms\frmOrderActions.pas"/>
+        <DCCReference Include="forms\frmReports.pas"/>
+        <DCCReference Include="common\uStageColors.pas"/>
+        <DCCReference Include="forms\frmMasters.pas"/>
+        <DCCReference Include="common\uAppErrors.pas"/>
+        <DCCReference Include="forms\frmAdmin.pas"/>
+        <DCCReference Include="forms\frmPassword.pas"/>
+        <DCCReference Include="forms\frmProduction.pas"/>
+        <DCCReference Include="forms\frmExistingApproval.pas" />
+        <DCCReference Include="forms\frmProofs.pas"/>
+        <DCCReference Include="forms\frmArtwork.pas"/>
+        <DCCReference Include="forms\frmJobEdit.pas"/>
+        <DCCReference Include="forms\frmCustomers.pas"/>
+        <DCCReference Include="forms\frmLogin.pas"/>
+        <DCCReference Include="forms\frmMain.pas"/>
+        <DCCReference Include="forms\frmOrderList.pas"/>
+        <DCCReference Include="forms\frmOrderEdit.pas"/>
+        <BuildConfiguration Include="Debug">
+            <Key>Cfg_1</Key>
+        </BuildConfiguration>
+        <BuildConfiguration Include="Release">
+            <Key>Cfg_2</Key>
+        </BuildConfiguration>
+        <PlatformConfiguration Include="Win32">
+            <Key>Win32</Key>
+        </PlatformConfiguration>
+        <PlatformConfiguration Include="Win64">
+            <Key>Win64</Key>
+        </PlatformConfiguration>
+    </ItemGroup>
+    <Import Project="$(BDS)\Bin\CodeGear.Delphi.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Delphi.Targets')"/>
+</Project>

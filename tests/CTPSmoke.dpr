@@ -1,0 +1,108 @@
+program CTPSmoke;
+{$APPTYPE CONSOLE}
+uses System.SysUtils,System.Classes,System.Variants,System.IOUtils,System.DateUtils,Winapi.Windows,
+ Data.DB,Vcl.Forms,Vcl.Controls,Vcl.StdCtrls,Vcl.Grids,Vcl.DBGrids,Vcl.Graphics,Vcl.Imaging.pngimage,
+ FireDAC.Comp.Client,FireDAC.Stan.Param,FireDAC.VCLUI.Wait,FireDAC.DApt,
+ dmDB,dmSession,uJobs,uArtwork,uProofs,uCTP,uOrderBrowser,uAWMGrid,
+ frmCTP,frmOrderList,frmOrderEdit,frmMain;
+var AdminId,KetanId,Customer,OrderA,OrderB,ItemA,ItemB,GangA,GangB,EntryA,VersionA,TempId:Int64;
+ C:TProofContext; Job:TOrderJob; M:TArtworkSubmission; Files:TArray<TArtworkFileInput>;
+ A:TExistingApproval; Items,Stale:TArray<TCTPAssignment>; SetData,Old:TCTPSet;
+ Q:TFDQuery; Root,Pdf,Year:string; Rejected:Boolean; CountBefore,SeqBefore,I:Integer;
+ F:TfrmCTPSet; Browser:TfrmOrderList; Editor:TfrmOrderEdit; Manager:TfrmCTP; Main:TfrmMain;
+ Grid:TAWMDBGrid;
+procedure Check(Ok:Boolean; const Msg:string);
+begin if not Ok then raise Exception.Create(Msg); end;
+procedure Reject(const Proc:TProc; const Why:string);
+begin Rejected:=False; try Proc; except on E:Exception do begin Rejected:=True; Writeln(Why,': ',E.Message); end; end; Check(Rejected,Why+' was accepted'); end;
+procedure Capture(Form:TForm; const Name:string);
+var B:TBitmap; P:TPngImage;
+begin Form.Show; Application.ProcessMessages; B:=Form.GetFormImage; try P:=TPngImage.Create;
+ try P.Assign(B); P.SaveToFile(Root+'\'+Name+'.png'); finally P.Free; end; finally B.Free; Form.Hide; end; end;
+function NewJob(OrderId:Int64; const Name:string):Int64;
+begin Job:=Default(TOrderJob); Job.OrderId:=OrderId; Job.Name:=Name; Job.Quantity:=10000; Job.UOM:='NOS'; Job.Priority:=2; SaveJob(Job); Result:=Job.Id; end;
+procedure Approve(ItemId:Int64);
+begin C:=LoadProofContext(ItemId); SubmitArtworkVersion(ItemId,C.VersionId,C.ItemVersion,M,Files); C:=LoadProofContext(ItemId); RecordExistingApproval(C,A); end;
+procedure Attach(Id:Int64);
+begin SetData:=LoadCTP(Id); Pdf:=Root+'\'+SetData.Number+'.pdf'; TFile.WriteAllText(Pdf,'%PDF-1.4'+#10+'1 0 obj << /Type /Catalog >> endobj'+#10+'%%EOF',TEncoding.ASCII); AttachCTPPdf(SetData,Pdf); SetData:=LoadCTP(Id); end;
+procedure Deny(const Code:string);
+begin AppDB.ExecNonQuery('DELETE FROM USER_PERMISSION_OVERRIDES WHERE USER_ID=:u',[KetanId]);
+ if Code<>'' then AppDB.ExecNonQuery('INSERT INTO USER_PERMISSION_OVERRIDES(USER_ID,PERMISSION_ID,DECISION,CHANGED_BY) SELECT :u,ID,''DENY'',:actor FROM PERMISSIONS WHERE CODE=:code',[KetanId,AdminId,Code]); end;
+begin
+ Application.Initialize; AppDB:=TdmDB.Create(nil); AppSession:=TdmSession.Create(nil); Q:=TFDQuery.Create(nil);
+ try try
+ AppDB.Connect; Q.Connection:=AppDB.Conn; AdminId:=AppDB.ExecScalar('SELECT ID FROM APP_USERS WHERE USERNAME=''admin''',[]);
+ Root:=ExtractFilePath(ParamStr(0))+'ctp-test-output'; ForceDirectories(Root);
+ if ParamCount>0 then begin
+  KetanId:=AppDB.ExecScalar('SELECT ID FROM APP_USERS WHERE USERNAME=''ketan''',[]); AppSession.LoadPermissions(KetanId);
+  for I:=1 to StrToInt(ParamStr(1)) do TempId:=CreateCTP(nil);
+  Writeln('PASS reserved ',ParamStr(1),' sets'); Flush(System.Output); Exit;
+ end;
+ KetanId:=AppDB.ExecScalar('INSERT INTO APP_USERS(USERNAME,FULL_NAME,ROLE_ID,MUST_CHANGE_PASSWORD) VALUES(''ketan'',''Ketan'',1,FALSE) RETURNING ID',[]);
+ AppSession.LoadPermissions(KetanId); AppDB.SetAuditActor('ketan');
+ Customer:=AppDB.ExecScalar('INSERT INTO CUSTOMERS(NAME) VALUES(''Gang customer'') RETURNING ID',[]);
+ OrderA:=AppDB.ExecScalar('SELECT ORDER_ID FROM SP_CREATE_ORDER(:c,''GANG PO A'',NULL,:u,''2026-27'')',[Customer,KetanId]);
+ OrderB:=AppDB.ExecScalar('SELECT ORDER_ID FROM SP_CREATE_ORDER(:c,''GANG PO B'',NULL,:u,''2026-27'')',[Customer,KetanId]);
+ ItemA:=NewJob(OrderA,'Approved artwork A'); ItemB:=NewJob(OrderB,'Approved artwork B');
+ Reject(procedure begin PrepareCTPItem(ItemA); end,'Unapproved artwork');
+ M.ReceivedVia:='EMAIL'; M.ReceivedFrom:='Customer'; A.Contact:='Customer QA'; A.Reference:='Approved email'; A.ApprovedAt:=Date-1;
+ SetLength(Files,1); Files[0].Path:=Root+'\source.txt'; Files[0].Role:='SOURCE'; TFile.WriteAllText(Files[0].Path,'approved artwork');
+ Approve(ItemA); Approve(ItemB); VersionA:=LoadProofContext(ItemA).VersionId;
+ Year:=IntToStr(YearOf(VarToDateTime(AppDB.ExecScalar('SELECT CURRENT_DATE FROM RDB$DATABASE',[]))));
+ AppDB.ExecNonQuery('INSERT INTO CTP_SEQUENCES(NUMBER_PREFIX,CALENDAR_YEAR,LAST_NO) VALUES(''KETAN'',:year,999)',[StrToInt(Year)-1]);
+ SetLength(Items,1); Items[0]:=PrepareCTPItem(ItemA); Items[0].Ups:=4; GangA:=CreateCTP(Items);
+ Check(LoadCTP(GangA).Number='KETAN-'+Year+'-0001','Annual sequence did not restart');
+ Items[0]:=PrepareCTPItem(ItemB); Items[0].Ups:=2; AddCTPItems(LoadCTP(GangA),Items);
+ LoadCTPEntries(Q,GangA); Check(Q.RecordCount=2,'Cross-order jobs missing');
+ Check(Integer(AppDB.ExecScalar('SELECT SUM(UPS) FROM CTP_ENTRIES WHERE CTP_ID=:id',[GangA]))=6,'Wrong Ups total');
+ EntryA:=AppDB.ExecScalar('SELECT ID FROM CTP_ENTRIES WHERE CTP_ID=:id AND ITEM_ID=:item',[GangA,ItemA]);
+ Items[0]:=PrepareCTPItem(ItemA); Items[0].Ups:=3; GangB:=CreateCTP(Items); Check(LoadCTP(GangB).Number='KETAN-'+Year+'-0002','Sequence not incremented');
+ AppSession.LoadPermissions(AdminId); TempId:=CreateCTP(nil); Check(LoadCTP(TempId).Number='ADMIN-'+Year+'-0001','Separate username sequence failed'); AppSession.LoadPermissions(KetanId);
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM CTP_ENTRIES WHERE ITEM_ID=:id',[ItemA]))=2,'Job cannot belong to multiple gangs');
+ Reject(procedure begin AddCTPItems(LoadCTP(GangA),Items); end,'Duplicate job');
+ Reject(procedure begin SetCTPUps(LoadCTP(GangA),EntryA,0); end,'Zero Ups');
+ SetData:=LoadCTP(GangA); SetData.Pantones:='PANTONE 185 C,PANTONE 300 C'; SetData.SheetSize:='720 x 1020 mm'; SetData.Machine:='Offset 6-colour'; SaveCTP(SetData);
+ Check(LoadCTP(GangA).PlateCount=6,'CMYK plus Pantones count wrong');
+ SetData:=LoadCTP(GangA); SetData.Pantones:='PANTONE 185 C,pantone 185 c'; Reject(procedure begin SaveCTP(SetData); end,'Duplicate Pantones');
+ SetData:=LoadCTP(GangA); Reject(procedure begin ChangeCTPStatus(SetData,'FINALIZED',''); end,'Finalize without PDF');
+ Pdf:=Root+'\wrong.pdf'; TFile.WriteAllText(Pdf,'%PDF-1.4'); Reject(procedure begin AttachCTPPdf(SetData,Pdf); end,'Wrong PDF filename');
+ Pdf:=Root+'\'+SetData.Number+'.pdf'; TFile.WriteAllText(Pdf,'not a pdf'); Reject(procedure begin AttachCTPPdf(SetData,Pdf); end,'Invalid PDF');
+ Attach(GangA); Old:=LoadCTP(GangA); SetCTPUps(Old,EntryA,5); Check(LoadCTP(GangA).PdfFileId=0,'Ups change kept stale PDF');
+ Reject(procedure begin SaveCTP(Old); end,'Stale layout edit');
+ Attach(GangA); SetData:=LoadCTP(GangA); SetData.SheetSize:='700 x 1000 mm'; SaveCTP(SetData); Check(LoadCTP(GangA).PdfFileId=0,'Layout change kept stale PDF');
+ Attach(GangA); ExportArtworkFile(LoadCTP(GangA).PdfFileId,Root+'\exported.pdf'); Check(TFile.ReadAllText(Root+'\exported.pdf')=TFile.ReadAllText(Pdf),'Export PDF mismatch');
+ Deny('ctp.manage'); Reject(procedure begin CreateCTP(nil); end,'Manage permission'); Deny('ctp.output'); Reject(procedure begin ChangeCTPStatus(LoadCTP(GangA),'FINALIZED',''); end,'Output permission'); Deny('');
+ CountBefore:=AppDB.ExecScalar('SELECT COUNT(*) FROM CTP_SETS',[]); SeqBefore:=AppDB.ExecScalar('SELECT LAST_NO FROM CTP_SEQUENCES WHERE NUMBER_PREFIX=''KETAN'' AND CALENDAR_YEAR=:y',[StrToInt(Year)]);
+ AppDB.ExecNonQuery('CREATE TRIGGER TRG_CTP_TEST_FAIL FOR AUDIT_LOG ACTIVE BEFORE INSERT POSITION 99 AS BEGIN IF (NEW.TABLE_NAME=''CTP_SETS'') THEN EXCEPTION E_NOT_FOUND; END',[]);
+ Reject(procedure begin CreateCTP(Items); end,'Audit failure'); Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM CTP_SETS',[]))=CountBefore,'Create rollback left set');
+ Check(Integer(AppDB.ExecScalar('SELECT LAST_NO FROM CTP_SEQUENCES WHERE NUMBER_PREFIX=''KETAN'' AND CALENDAR_YEAR=:y',[StrToInt(Year)]))=SeqBefore,'Create rollback consumed number');
+ Old:=LoadCTP(GangA); Reject(procedure begin SetCTPUps(Old,EntryA,9); end,'Update audit failure'); Check(LoadCTP(GangA).RowVersion=Old.RowVersion,'Update rollback changed set'); Check(LoadCTP(GangA).PdfFileId=Old.PdfFileId,'Update rollback removed PDF');
+ AppDB.ExecNonQuery('DROP TRIGGER TRG_CTP_TEST_FAIL',[]);
+ Manager:=TfrmCTP.Create(nil); try Manager.Configure(Items); Capture(Manager,'ctp-list'); finally Manager.Free; end;
+ F:=TfrmCTPSet.Create(nil); try F.OpenSet(GangA); Capture(F,'ctp-draft'); finally F.Free; end;
+ ChangeCTPStatus(LoadCTP(GangA),'FINALIZED','');
+ Reject(procedure begin SetCTPUps(LoadCTP(GangA),EntryA,3); end,'Finalized Ups edit');
+ Reject(procedure begin AppDB.ExecNonQuery('UPDATE CTP_ENTRIES SET UPS=3 WHERE ID=:id',[EntryA]); end,'Finalized DB edit');
+ Reject(procedure begin AppDB.ExecNonQuery('UPDATE CTP_SETS SET SHEET_SIZE=''tamper'' WHERE ID=:id',[GangA]); end,'Finalized DB layout edit');
+ Stale:=Copy(Items); C:=LoadProofContext(ItemA); SubmitArtworkVersion(ItemA,C.VersionId,C.ItemVersion,M,Files);
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM VW_CTP_ASSIGNMENTS WHERE CTP_ID=:id AND REVIEW_REASON<>''''',[GangA]))=1,'Changed approval not flagged');
+ Check(Int64(AppDB.ExecScalar('SELECT VERSION_ID FROM CTP_ENTRIES WHERE ID=:id',[EntryA]))=VersionA,'Frozen version was replaced');
+ Reject(procedure begin ChangeCTPStatus(LoadCTP(GangA),'OUTPUT',''); end,'Output with changed approval');
+ Reject(procedure begin AddCTPItems(LoadCTP(GangB),Stale); end,'Stale artwork assignment');
+ F:=TfrmCTPSet.Create(nil); try F.OpenSet(GangA); Capture(F,'ctp-review'); finally F.Free; end;
+ ChangeCTPStatus(LoadCTP(GangA),'CANCELLED','Artwork revised; new plate set required');
+ Approve(ItemA); LoadBrowserJobs(Q,OrderA,'',False,0); Check(Pos('KETAN-',Q.FieldByName('CTP_NUMBERS').AsString)>0,'Order CTP numbers missing');
+ Browser:=TfrmOrderList.Create(nil); try Capture(Browser,'orders-ctp'); finally Browser.Free; end;
+ Editor:=TfrmOrderEdit.Create(nil); try Editor.LoadOrder(OrderA); Capture(Editor,'order-edit-ctp');
+ Grid:=nil; for I:=0 to Editor.ComponentCount-1 do if Editor.Components[I] is TAWMDBGrid then Grid:=TAWMDBGrid(Editor.Components[I]);
+ Items:=SelectedCTPJobs(Grid); Check(Length(Items)=1,'Order selection failed');
+ finally Editor.Free; end;
+ GangA:=CreateCTP(Items); Attach(GangA); ChangeCTPStatus(LoadCTP(GangA),'FINALIZED',''); ChangeCTPStatus(LoadCTP(GangA),'OUTPUT',''); Check(LoadCTP(GangA).Status='OUTPUT','Plate output not recorded');
+ Check(LoadProofContext(ItemA).StageId=4,'CTP unexpectedly changed job stage');
+ AppDB.ExecNonQuery('UPDATE ORDER_ITEMS SET STAGE_ID=7 WHERE ID=:id',[ItemA]);
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM VW_CTP_ASSIGNMENTS WHERE CTP_ID=:id AND REVIEW_REASON<>''''',[GangA]))=0,'Normal job completion marked output gang for review');
+ Main:=TfrmMain.Create(nil); try Capture(Main,'main-ctp'); finally Main.Free; end;
+ Writeln('PASS numbering, annual reset, multiple orders/gangs, Ups, Pantones, PDFs, stale guards, ACL, audit rollback, freeze/review/output, order UI'); Flush(System.Output); TFile.WriteAllText(Root+'\result.txt','PASS');
+ except on E:Exception do begin Writeln('FAIL ',E.Message); Flush(System.Output); TFile.WriteAllText(Root+'\failure.txt',E.Message); ExitCode:=1; end; end;
+ finally Q.Free; AppSession.Free; AppDB.Free; end;
+end.

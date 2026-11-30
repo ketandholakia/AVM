@@ -1,0 +1,33 @@
+# AWM sample configuration
+# Copy to AWM.ini next to AWM.exe and adjust for your environment.
+#
+# Database connection uses a shared Firebird service account (least privilege).
+# Use AWM_APP_PASSWORD for normal runs. For local development only, optionally
+# fill in Database.Password below. The environment overrides this INI value.
+# For --mode=migrate (DDL-capable) pass --password=... or set
+# AWM_MIGRATE_PASSWORD.
+#
+# Application users sign in with their own app credentials (stored in APP_USERS,
+# PBKDF2-hashed). The login dialog verifies the app user and sets audit context;
+# it does not change the Firebird connection user.
+
+[Database]
+Host=localhost
+Port=3050
+Path=C:\data\awm.fdb
+User=AWM_APP
+Password=
+
+[App]
+AutoLockMinutes=10
+LogLevel=info
+
+[Storage]
+# Relative to AWM.exe, or an absolute/shared folder accessible to all clients.
+ArtworkRoot=artwork-files
+
+[Development]
+# Local development only; disabled by default. Normal authentication still applies.
+PrefillLogin=False
+Username=admin
+Password=

@@ -1,0 +1,91 @@
+program ExistingApprovalSmoke;
+{$APPTYPE CONSOLE}
+uses System.SysUtils,System.Classes,System.Variants,System.IOUtils,Data.DB,
+ Vcl.Forms,Vcl.Controls,Vcl.StdCtrls,Vcl.ComCtrls,Vcl.Graphics,Vcl.Imaging.pngimage,
+ FireDAC.VCLUI.Wait,FireDAC.DApt,FireDAC.Comp.Client,
+ dmDB,dmSession,uJobs,uArtwork,uProofs,uProduction,uDocuments,uJobActivity,uJobTicket,
+ frmArtwork,frmExistingApproval,frmProofs;
+var AdminId,Customer,OrderId,Item,VersionId,DecisionId,EvidenceId:Int64;
+ Job:TOrderJob; C,Stale:TProofContext; A:TExistingApproval; M:TArtworkSubmission;
+ Files:TArray<TArtworkFileInput>; Root,Header,Html:string; Q:TFDQuery;
+ History:TfrmArtworkHistory; Dialog:TfrmExistingApproval; Board:TfrmProofs;
+ Normal:TProofSend; Decision:TProofDecision; Rows:TArray<TPreflightRow>;
+ I:Integer; Button:TButton;
+procedure Check(Ok:Boolean; const Msg:string);
+begin if not Ok then raise Exception.Create(Msg); end;
+procedure Reject(const Context:TProofContext; const Why:string);
+var Failed:Boolean;
+begin Failed:=False; try RecordExistingApproval(Context,A); except on E:Exception do begin Failed:=True; Writeln(Why,': ',E.Message); end; end; Check(Failed,Why+' accepted'); end;
+procedure Capture(Form:TForm; const Name:string);
+var B:TBitmap; P:TPngImage;
+begin Form.Show; Application.ProcessMessages; B:=Form.GetFormImage;
+ try P:=TPngImage.Create; try P.Assign(B); P.SaveToFile(Root+'\'+Name+'.png'); finally P.Free; end; finally B.Free; Form.Hide; end; end;
+procedure NewVersion;
+begin C:=LoadProofContext(Item); VersionId:=SubmitArtworkVersion(Item,C.VersionId,C.ItemVersion,M,Files); C:=LoadProofContext(Item); end;
+procedure OverridePermission(const Code,Value:string);
+begin AppDB.ExecNonQuery('DELETE FROM USER_PERMISSION_OVERRIDES WHERE USER_ID=:u',[AdminId]);
+ if Value<>'' then AppDB.ExecNonQuery('INSERT INTO USER_PERMISSION_OVERRIDES(USER_ID,PERMISSION_ID,DECISION,CHANGED_BY) SELECT :u,ID,:d,:actor FROM PERMISSIONS WHERE CODE=:code',[AdminId,Value,AdminId,Code]); end;
+begin
+ Application.Initialize; AppDB:=TdmDB.Create(nil); AppSession:=TdmSession.Create(nil);
+ try try
+ AppDB.Connect; AdminId:=AppDB.ExecScalar('SELECT ID FROM APP_USERS WHERE USERNAME=''admin''',[]);
+ AppSession.LoadPermissions(AdminId); AppDB.SetAuditActor('admin');
+ Root:=ExtractFilePath(ParamStr(0))+'existing-approval-test-output'; ForceDirectories(Root);
+ Customer:=AppDB.ExecScalar('INSERT INTO CUSTOMERS(NAME) VALUES(''Existing approval customer'') RETURNING ID',[]);
+ OrderId:=AppDB.ExecScalar('SELECT ORDER_ID FROM SP_CREATE_ORDER(:c,''APPROVAL PO'',NULL,:u,''2026-27'')',[Customer,AdminId]);
+ Job:=Default(TOrderJob); Job.OrderId:=OrderId; Job.Name:='Customer-approved label'; Job.Quantity:=100; Job.UOM:='NOS'; Job.Priority:=2; SaveJob(Job); Item:=Job.Id;
+ A.Contact:='Customer QA'; A.Reference:='Email approval REF-001'; A.ApprovedAt:=Date-10; A.Notes:='Customer supplied approved artwork';
+ C:=LoadProofContext(Item); Reject(C,'No artwork');
+ SetLength(Files,1); Files[0].Path:=Root+'\approved-source.txt'; Files[0].Role:='SOURCE'; TFile.WriteAllText(Files[0].Path,'immutable approved source');
+ M.ReceivedVia:='EMAIL'; M.ReceivedFrom:='Customer'; NewVersion;
+ A.Contact:=''; Reject(C,'Missing contact'); A.Contact:='Customer QA'; A.Reference:=''; Reject(C,'Missing reference'); A.Reference:='Email approval REF-001';
+ A.ApprovedAt:=Date+1; Reject(C,'Future date'); A.ApprovedAt:=Date-10;
+ OverridePermission('proof.record_existing_approval','DENY'); Reject(C,'Existing approval denied');
+ OverridePermission('proof.record_decision','DENY'); Reject(C,'Normal approval denied'); OverridePermission('','');
+ Stale:=C; NewVersion; Reject(Stale,'Stale version');
+ AppDB.ExecNonQuery('UPDATE VERSION_FILES SET FILE_ROLE=''REFERENCE'' WHERE VERSION_ID=:id',[C.VersionId]); Reject(C,'Reference-only version');
+ AppDB.ExecNonQuery('UPDATE VERSION_FILES SET FILE_ROLE=''SOURCE'' WHERE VERSION_ID=:id',[C.VersionId]);
+ AppDB.ExecNonQuery('UPDATE ORDERS SET ON_HOLD_AT=CURRENT_TIMESTAMP,ON_HOLD_REASON=''test'' WHERE ID=:id',[OrderId]); Reject(C,'Held order');
+ AppDB.ExecNonQuery('UPDATE ORDERS SET ON_HOLD_AT=NULL,ON_HOLD_REASON=NULL WHERE ID=:id',[OrderId]);
+ for I:=6 to 8 do begin AppDB.ExecNonQuery('UPDATE ORDER_ITEMS SET STAGE_ID=:stage WHERE ID=:id',[I,Item]); C:=LoadProofContext(Item); Reject(C,'Blocked job stage '+IntToStr(I)); end;
+ AppDB.ExecNonQuery('UPDATE ORDER_ITEMS SET STAGE_ID=2 WHERE ID=:id',[Item]); C:=LoadProofContext(Item);
+ A.EvidencePath:=Root+'\approval-email.txt'; TFile.WriteAllText(A.EvidencePath,'Customer approval email evidence');
+ OverridePermission('order.edit','DENY'); Reject(C,'Evidence permission'); OverridePermission('','');
+ AppDB.ExecNonQuery('CREATE TRIGGER TRG_EXISTING_APPROVAL_FAIL FOR AUDIT_LOG ACTIVE BEFORE INSERT POSITION 99 AS BEGIN IF (NEW.TABLE_NAME=''EXISTING_APPROVAL'') THEN EXCEPTION E_NOT_FOUND; END',[]);
+ Reject(C,'Audit failure');
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM PROOFS',[]))=0,'Rollback left proof');
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM PROOF_DECISIONS',[]))=0,'Rollback left decision');
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM ATTACHMENTS',[]))=0,'Rollback left evidence metadata');
+ Check(LoadProofContext(Item).ItemVersion=C.ItemVersion,'Rollback changed job');
+ AppDB.ExecNonQuery('DROP TRIGGER TRG_EXISTING_APPROVAL_FAIL',[]);
+ History:=TfrmArtworkHistory.Create(nil); try History.OpenItem(Item); Capture(History,'versions-before-approval');
+ Button:=nil; for I:=0 to History.ComponentCount-1 do if (History.Components[I] is TButton) and (TButton(History.Components[I]).Caption='Record existing approval...') then Button:=TButton(History.Components[I]);
+ Check(Assigned(Button) and Button.Enabled,'Approval button not enabled');
+ for I:=0 to History.ComponentCount-1 do if (History.Components[I] is TFDQuery) and TFDQuery(History.Components[I]).Active and (TFDQuery(History.Components[I]).FindField('VERSION_NO')<>nil) then begin TFDQuery(History.Components[I]).Last; Check(not Button.Enabled,'Older version approval enabled'); TFDQuery(History.Components[I]).First; Check(Button.Enabled,'Latest version approval disabled'); end;
+ finally History.Free; end;
+ Dialog:=TfrmExistingApproval.Create(nil); try Dialog.Configure(C); Capture(Dialog,'existing-approval-dialog'); finally Dialog.Free; end;
+ Stale:=C; DecisionId:=RecordExistingApproval(C,A); C:=LoadProofContext(Item);
+ Check((C.Decision='APPROVED') and (C.StageId=4) and (C.ProofKind='EXISTING_APPROVAL'),'Approval state incorrect');
+ Check(Int64(AppDB.ExecScalar('SELECT APPROVED_VERSION_ID FROM ARTWORKS WHERE ID=:id',[C.ArtworkId]))=VersionId,'Wrong approved version');
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM PROOFS WHERE ID=:id AND SENT_AT IS NULL AND SENT_BY IS NULL AND SENT_TO IS NULL AND SENT_VIA IS NULL AND RECORDED_BY=:actor',[C.ProofId,AdminId]))=1,'Fictitious send data');
+ Check(Integer(AppDB.ExecScalar('SELECT COUNT(*) FROM PROOF_DECISIONS WHERE ID=:id AND DECIDED_AT=:date',[DecisionId,VarFromDateTime(Date-10)]))=1,'Original date lost');
+ EvidenceId:=AppDB.ExecScalar('SELECT EVIDENCE_ATTACHMENT_ID FROM PROOFS WHERE ID=:id',[C.ProofId]); ExportDocument(EvidenceId,Root+'\exported-evidence.txt');
+ Check(TFile.ReadAllText(Root+'\exported-evidence.txt')=TFile.ReadAllText(A.EvidencePath),'Evidence mismatch');
+ Reject(Stale,'Stale approval'); Reject(C,'Duplicate approval');
+ Q:=TFDQuery.Create(nil); try LoadJobActivity(Q,OrderId,Item,akProofs,Header); Check(Q.Locate('EVENT_TYPE','Existing approval recorded',[]),'Missing history'); finally Q.Free; end;
+ Html:=BuildJobTickets(OrderId,Item); Check(Pos('existing customer approval',Html)>0,'Ticket missing reference');
+ Board:=TfrmProofs.Create(nil); try Capture(Board,'proof-history'); finally Board.Free; end;
+ try MarkOutputReady(LoadProductionContext(Item)); raise Exception.Create('Missing final file accepted'); except on E:Exception do Check(Pos('Missing final file accepted',E.Message)=0,E.Message); end;
+ RegisterFinalOutput(LoadProductionContext(Item),[Files[0].Path]);
+ Rows:=LoadPreflight(Item); for I:=0 to High(Rows) do Rows[I].Result:='PASS'; SavePreflight(LoadProductionContext(Item),Rows);
+ MarkOutputReady(LoadProductionContext(Item)); Check(LoadProofContext(Item).StageId=5,'Output ready failed for existing approval');
+ AppDB.ExecNonQuery('UPDATE ORDER_ITEMS SET STAGE_ID=4 WHERE ID=:id',[Item]);
+ Decision.Decision:='CHANGES_REQUESTED'; Decision.Contact:='Customer QA'; Decision.DecidedAt:=Date-10; Decision.Notes:='Customer corrected approval'; RecordProofDecision(LoadProofContext(Item),Decision);
+ Check(LoadProofContext(Item).StageId=2,'Correction failed');
+ NewVersion; Files[0].Role:='PROOF'; NewVersion; Normal.Recipient:='customer@example.com'; Normal.Via:='EMAIL'; Normal.Note:='Normal proof regression'; RecordProofSent(C,Normal); C:=LoadProofContext(Item); Reject(C,'Existing send history');
+ Decision.Decision:='APPROVED'; Decision.DecidedAt:=Date; Decision.Notes:='Normal approval'; RecordProofDecision(C,Decision); Check(LoadProofContext(Item).StageId=4,'Normal approval regression');
+ Writeln('PASS existing approvals, evidence, ACL, rollback, stale guards, history, UI, production and normal proof regression'); Flush(System.Output);
+ TFile.WriteAllText(Root+'\result.txt','PASS');
+ except on E:Exception do begin Writeln('FAIL: ',E.Message); Flush(System.Output); TFile.WriteAllText(ExtractFilePath(ParamStr(0))+'existing-approval-failure.txt',E.Message); ExitCode:=1; end; end;
+ finally AppSession.Free; AppDB.Free; end;
+end.
