@@ -62,6 +62,7 @@ begin
   Caption := 'AWM - Order / Artwork / Prepress';
   Width := 1200;
   Height := 760;
+  WindowState := wsMaximized;
   Position := poScreenCenter;
   BorderStyle := bsSizeable;
 
