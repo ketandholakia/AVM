@@ -450,7 +450,8 @@ begin
   FGrid := QueryGrid(Self,Self,FQuery); FGrid.OnDblClick := HistoryClick; FGrid.OnDrawColumnCell:=DrawCell;
   GridColumn(FGrid,'ORDER_NO','Order',160); GridColumn(FGrid,'CUSTOMER_NAME','Customer',180);
   GridColumn(FGrid,'CUST_PO_NO','Customer PO',150);
-  GridColumn(FGrid,'JOB_NAME','Job Name',240); GridColumn(FGrid,'STAGE_NAME','Stage',150);
+  GridColumn(FGrid,'JOB_NAME','Job Name',240); GridColumn(FGrid,'QTY','Quantity',90);
+  GridColumn(FGrid,'STAGE_NAME','Stage',150);
   GridColumn(FGrid,'ASSIGNEE_NAME','Operator',150); GridColumn(FGrid,'VERSION_NO','Version',65);
   GridColumn(FGrid,'APPROVAL_STATUS','Approval',125); GridColumn(FGrid,'DUE_DATE','Due date',95);
   GridColumn(FGrid,'PRIORITY','Priority',60); GridColumn(FGrid,'ARTWORK_CODE','Artwork code',110);
@@ -508,7 +509,7 @@ begin
   FLoading := True; FQuery.DisableControls;
   try
     FQuery.Close; FQuery.Filtered := False;
-    FQuery.SQL.Text := 'SELECT I.ID,I.JOB_NAME,I.ROW_VERSION,I.STAGE_ID,I.ASSIGNEE_ID,I.DUE_DATE,I.PRIORITY,' +
+    FQuery.SQL.Text := 'SELECT I.ID,I.JOB_NAME,I.QTY,I.ROW_VERSION,I.STAGE_ID,I.ASSIGNEE_ID,I.DUE_DATE,I.PRIORITY,' +
       'O.ID AS ORDER_ID,O.ORDER_NO,O.CUST_PO_NO,O.STAGE_ID AS ORDER_STAGE,C.NAME AS CUSTOMER_NAME,S.NAME AS STAGE_NAME,S.COLOR AS STAGE_COLOR,U.FULL_NAME AS ASSIGNEE_NAME,' +
       'A.ARTWORK_CODE,V.VERSION_NO,A.APPROVAL_STATUS,CASE WHEN O.ON_HOLD_AT IS NULL THEN '''' ELSE ''Yes'' END AS ON_HOLD ' +
       'FROM ORDER_ITEMS I JOIN ORDERS O ON O.ID=I.ORDER_ID JOIN CUSTOMERS C ON C.ID=O.CUSTOMER_ID ' +
