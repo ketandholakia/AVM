@@ -24,7 +24,7 @@ type
     cmbCustomer: TComboBox;
     edtPONo, edtRemarks: TEdit;
     dtpDue:TDateTimePicker;
-    btnSave, btnClose, btnCustomers,btnActions,btnDocuments,btnTickets,btnDispatchNotes: TButton;
+    btnSave, btnClose, btnCustomers,btnActions,btnDocuments,btnTickets,btnDispatchNotes,btnJobSheet: TButton;
     btnAddJob, btnEditJob, btnRefreshJobs: TButton;
     btnPurchaseOrder,btnCTP,btnPasteJobs:TButton;
     lblJobCount: TLabel;
@@ -43,6 +43,7 @@ type
     procedure PurchaseOrderClick(Sender:TObject);
     procedure TicketsClick(Sender:TObject);
     procedure DispatchNotesClick(Sender:TObject);
+    procedure JobSheetClick(Sender:TObject);
     procedure JobActivityClick(Sender:TObject);
     procedure AddJobClick(Sender: TObject);
     procedure PasteJobsClick(Sender: TObject);
@@ -61,7 +62,7 @@ type
 
 implementation
 
-uses frmCustomers, frmJobEdit,frmPasteJobs,uOrders,frmOrderActions,frmDocuments,frmJobTicket,frmDispatchNote,frmJobActivity,frmCTP;
+uses frmCustomers, frmJobEdit,frmPasteJobs,uOrders,frmOrderActions,frmDocuments,frmJobTicket,frmDispatchNote,frmJobActivity,frmCTP,uReportPrint,uReportData;
 
 constructor TfrmOrderEdit.Create(AOwner: TComponent);
 begin
@@ -185,6 +186,9 @@ begin
   btnDispatchNotes:=TButton.Create(Self); btnDispatchNotes.Parent:=pnlBottom; btnDispatchNotes.SetBounds(542,8,140,28);
   btnDispatchNotes.Caption:='Dispatch notes...'; btnDispatchNotes.OnClick:=DispatchNotesClick; btnDispatchNotes.Enabled:=False;
   btnDispatchNotes.Visible:=AppSession.HasPermission('reports.view');
+  btnJobSheet:=TButton.Create(Self); btnJobSheet.Parent:=pnlBottom; btnJobSheet.SetBounds(696,8,140,28);
+  btnJobSheet.Caption:='Job sheet...'; btnJobSheet.OnClick:=JobSheetClick; btnJobSheet.Enabled:=False;
+  btnJobSheet.Visible:=AppSession.HasPermission('reports.view');
 
   pnlLines := TPanel.Create(Self);
   pnlLines.Parent := Self;
@@ -364,6 +368,7 @@ begin
   btnPurchaseOrder.Enabled:=FOrderId>0;
   btnDispatchNotes.Enabled:=(FOrderId>0) and AppSession.HasPermission('reports.view');
   btnTickets.Enabled:=FOrderId>0;
+  btnJobSheet.Enabled:=FOrderId>0;
   if FOrderId <= 0 then Exit;
   State:=LoadOrderState(FOrderId); Writable:=not (State.Stage in [7,8]);
   if State.Held then lblStatus.Caption:='On hold: '+State.HoldReason
@@ -405,6 +410,20 @@ begin
   AppSession.Touch;
   try Form:=TfrmDispatchNote.Create(Self); try Form.Configure(FOrderId); Form.ShowModal; finally Form.Free; end;
   except on E:Exception do ShowMessage('Cannot open dispatch notes: '+E.Message); end;
+end;
+
+procedure TfrmOrderEdit.JobSheetClick(Sender:TObject);
+var Data:TReportData; CustomerId:Int64;
+begin
+  if FOrderId<=0 then Exit;
+  CustomerId:=0; if cmbCustomer.ItemIndex>=0 then CustomerId:=FCustomerIds[cmbCustomer.ItemIndex];
+  if (CustomerId<>FOriginalCustomer) or (edtPONo.Text<>FOriginalPO) or (DueText<>FOriginalDue) or (edtRemarks.Text<>FOriginalRemarks) then
+    begin ShowMessage('Save your order changes before printing the job sheet.'); Exit; end;
+  AppSession.Touch;
+  try
+    Data:=OrderSheetData(FOrderId);
+    try PreviewReport(Self,Data); finally Data.Free; end;
+  except on E:Exception do ShowMessage('Cannot print job sheet: '+E.Message); end;
 end;
 
 procedure TfrmOrderEdit.TicketsClick(Sender:TObject);

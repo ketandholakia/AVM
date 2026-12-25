@@ -67,7 +67,7 @@
         <VerInfo_Locale>1033</VerInfo_Locale>
         <SanitizedProjectName>AWM</SanitizedProjectName>
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;$(DCC_Namespace)</DCC_Namespace>
-        <DCC_UnitSearchPath>common;datamodules;forms;repo;svc;ui;third_party\VittixDBGrid\source</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>common;datamodules;forms;repo;svc;ui;third_party\VittixDBGrid\source;third_party\VittixReport\source;third_party\VittixReport\source\ThirdParty\QRCodeGenLib\src\Interfaces;third_party\VittixReport\source\ThirdParty\QRCodeGenLib\src\QRCodeGen;third_party\VittixReport\source\ThirdParty\QRCodeGenLib\src\Utils;third_party\VittixReport\source\ThirdParty\QRCodeGenLib\src\Include</DCC_UnitSearchPath>
         <DCC_ResourceSearchPath>.\</DCC_ResourceSearchPath>
         <DCC_DebugDCUs>false</DCC_DebugDCUs>
         <DCC_Optimize>true</DCC_Optimize>

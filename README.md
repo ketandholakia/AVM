@@ -8,6 +8,7 @@ is named AWM; its source repository is `ketandholakia/AVM`.
 - Customers, orders, jobs, purchase-order attachments and order history.
 - Artwork versions, managed files, customer proof decisions and existing approvals.
 - Production preflight, final output, dispatch, job tickets and operational reports.
+- Print preview, printing and PDF for the job list, order job sheet, job ticket and dispatch note. Layouts are the `.vrt` files in `reports\` (keep that folder beside `AWM.exe`); edit them with the [VittixReport](third_party/VittixReport/SOURCE.txt) designer. A layout text box should hold either plain text or a single `[Param.Name]`, not both: mixed text is evaluated as a formula.
 - Users, roles, per-user allow/deny permissions and audit history.
 - CTP gang jobs with annual numbering, approved-version assignments, per-artwork
   Ups, CMYK/Pantone plate counts, gang PDFs, finalization and output tracking.

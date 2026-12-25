@@ -4,7 +4,7 @@ interface
 
 uses System.SysUtils,System.Classes,System.Types,Data.DB,FireDAC.Comp.Client,
   Vcl.Forms,Vcl.Controls,Vcl.StdCtrls,Vcl.ExtCtrls,Vcl.ComCtrls,Vcl.Grids,Vcl.DBGrids,uAWMGrid,Vcl.Dialogs,
-  dmDB,dmSession,uReports,uStageColors,frmArtwork;
+  dmDB,dmSession,uReports,uReportPrint,uReportData,uStageColors,frmArtwork;
 
 type
   TfrmReports=class(TArtworkForm)
@@ -24,6 +24,7 @@ type
     procedure Changed(Sender:TObject);
     procedure RefreshClick(Sender:TObject);
     procedure ExportClick(Sender:TObject);
+    procedure PrintClick(Sender:TObject);
     procedure OpenOrder(Sender:TObject);
     procedure TimerTick(Sender:TObject);
     procedure DrawCell(Sender:TObject; const Rect:TRect; DataCol:Integer; Column:TColumn; State:TGridDrawState);
@@ -80,6 +81,7 @@ begin
   ReportButton(Self,Top,'Refresh',292,68,100,RefreshClick);
   FExport:=ReportButton(Self,Top,'Export CSV...',404,68,120,ExportClick); FExport.Visible:=AppSession.HasPermission('export.csv');
   ReportButton(Self,Top,'Open order...',536,68,120,OpenOrder);
+  ReportButton(Self,Top,'Print...',668,68,100,PrintClick);
   FSummary:=ReportLabel(Self,Top,'',12,112,1260); FSummary.Height:=24;
   ReportLabel(Self,Top,'Due date uses the job date, falling back to the order date. Active jobs exclude completed and cancelled jobs/orders.',12,140,1260);
   ReportLabel(Self,Top,'SLA uses calendar days since the latest stage change, including time on hold. Refresh to update counts. Double-click a job to open its order.',12,162,1260);
@@ -169,6 +171,19 @@ begin
   try Form:=TfrmOrderEdit.Create(Self); try Form.LoadOrder(FQuery.FieldByName('ORDER_ID').AsLargeInt); Form.ShowModal; finally Form.Free; end;
     LoadLists; Reload;
   except on E:Exception do ShowMessage('Cannot open order: '+E.Message); end;
+end;
+procedure TfrmReports.PrintClick(Sender:TObject);
+var Data:TReportData; Filter:string;
+begin
+  AppSession.Touch;
+  try
+    Reload;
+    Filter:='Stage: '+FStage.Text+'     Operator: '+FOperator.Text;
+    if FUseDue.Checked then Filter:=Filter+'     Due on or before '+FormatDateTime('dd-mm-yyyy',FDue.Date);
+    if Trim(FSearch.Text)<>'' then Filter:=Filter+'     Search: '+Trim(FSearch.Text);
+    Data:=JobListData(FQuery,FKind.Text,Filter);
+    try PreviewReport(Self,Data); finally Data.Free; end;
+  except on E:Exception do ShowMessage('Cannot print report: '+E.Message); end;
 end;
 procedure TfrmReports.ExportClick(Sender:TObject);
 var Dialog:TSaveDialog;

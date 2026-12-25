@@ -1,0 +1,5 @@
+VittixReport
+Upstream: https://github.com/ketandholakia/VittixReport
+Source: local checkout, branch fix/utils-debug-finalization, commit 711d1026c395032b9c8baaeaf9f9071708f2b39f
+License: MIT (see LICENSE). Sources copied without modification.
+AWM statically links these sources; installing the design package is optional.

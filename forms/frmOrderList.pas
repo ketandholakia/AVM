@@ -11,7 +11,7 @@ private
  cmbStage,FCustomer,FSort:TComboBox;
  FPending:TCheckBox;
  btnNew,btnDuplicate,FEditOrder,FOrderActions,FAddJob,FEditJob,FArtwork,FActivity:TButton;
- FPurchaseOrder,FCTP,FPasteJobs:TButton;
+ FPurchaseOrder,FCTP,FPasteJobs,FJobSheet:TButton;
  lblCount,FJobCount,FOrderHeader:TLabel;
  grdOrders,FJobGrid:TAWMDBGrid;
  qOrders,FJobs:TFDQuery;
@@ -38,6 +38,7 @@ private
  procedure OpenSelected(Sender:TObject);
  procedure OrderActionsClick(Sender:TObject);
  procedure PurchaseOrderClick(Sender:TObject);
+ procedure JobSheetClick(Sender:TObject);
  procedure NewClick(Sender:TObject);
  procedure DuplicateClick(Sender:TObject);
  procedure EditJobClick(Sender:TObject);
@@ -54,7 +55,7 @@ public
  destructor Destroy; override;
 end;
 implementation
-uses frmOrderEdit,frmJobEdit,frmPasteJobs,frmOrderCopy,frmJobActivity,frmOrderActions,frmDocuments,uStageColors,uOrderBrowser,uAppMenus,frmCTP;
+uses frmOrderEdit,frmJobEdit,frmPasteJobs,frmOrderCopy,frmJobActivity,frmOrderActions,frmDocuments,uStageColors,uOrderBrowser,uAppMenus,frmCTP,uReportPrint,uReportData;
 constructor TfrmOrderList.Create(AOwner:TComponent);
 begin inherited; BuildUI; LoadLists; LoadOrders; end;
 destructor TfrmOrderList.Destroy;
@@ -94,7 +95,8 @@ begin
  FEditOrder:=Button(pnlTop,'Open order',286,62,120,OpenSelected);
  FOrderActions:=Button(pnlTop,'Actions / history',418,62,150,OrderActionsClick);
  FPurchaseOrder:=Button(pnlTop,'Purchase order...',580,62,145,PurchaseOrderClick);
- lblCount:=TLabel.Create(Self); lblCount.Parent:=pnlTop; lblCount.AutoSize:=False; lblCount.SetBounds(740,69,350,20);
+ FJobSheet:=Button(pnlTop,'Job sheet...',737,62,110,JobSheetClick); FJobSheet.Visible:=AppSession.HasPermission('reports.view');
+ lblCount:=TLabel.Create(Self); lblCount.Parent:=pnlTop; lblCount.AutoSize:=False; lblCount.SetBounds(860,69,420,20);
  qOrders:=TFDQuery.Create(Self); qOrders.AfterScroll:=OrderSelected;
  FJobs:=TFDQuery.Create(Self); FJobs.AfterScroll:=JobSelected;
  OrdersPanel:=TPanel.Create(Self); OrdersPanel.Parent:=Self; OrdersPanel.Align:=alTop; OrdersPanel.Height:=175; OrdersPanel.Constraints.MinHeight:=110; OrdersPanel.BevelOuter:=bvNone;
@@ -137,8 +139,17 @@ begin
  alerter.Names.Add('orders_changed'); alerter.Names.Add('items_changed'); alerter.Names.Add('artworks_changed'); alerter.Names.Add('proofs_changed'); alerter.Names.Add('masters_changed'); alerter.Names.Add('ctp_changed'); alerter.OnAlert:=Alert; alerter.Active:=True;
  Bar:=TMainMenu.Create(Self); Menu:=Bar;
  Root:=AddAppMenu(Bar,'&File'); AddButtonMenu(Root,btnNew); AddCloseMenu(Root,Self,'&Close');
- Root:=AddAppMenu(Bar,'&Order'); AddButtonMenu(Root,FEditOrder); AddButtonMenu(Root,FOrderActions); AddButtonMenu(Root,FPurchaseOrder); AddButtonMenu(Root,btnDuplicate);
+ Root:=AddAppMenu(Bar,'&Order'); AddButtonMenu(Root,FEditOrder); AddButtonMenu(Root,FOrderActions); AddButtonMenu(Root,FPurchaseOrder); AddButtonMenu(Root,FJobSheet); AddButtonMenu(Root,btnDuplicate);
  Root:=AddAppMenu(Bar,'&Job / artwork'); AddButtonMenu(Root,FAddJob); AddButtonMenu(Root,FPasteJobs); AddButtonMenu(Root,FEditJob); AddButtonMenu(Root,FArtwork); AddButtonMenu(Root,FActivity); AddButtonMenu(Root,FCTP);
+end;
+procedure TfrmOrderList.JobSheetClick(Sender:TObject);
+var Data:TReportData;
+begin
+ if SelectedOrder=0 then Exit; AppSession.Touch;
+ try
+  Data:=OrderSheetData(SelectedOrder);
+  try PreviewReport(Self,Data); finally Data.Free; end;
+ except on E:Exception do ShowMessage('Cannot print job sheet: '+E.Message); end;
 end;
 function TfrmOrderList.SelectedOrder:Int64;
 begin Result:=0; if qOrders.Active and not qOrders.IsEmpty then Result:=qOrders.FieldByName('ID').AsLargeInt; end;
@@ -178,7 +189,7 @@ procedure TfrmOrderList.OrderSelected(DataSet:TDataSet);
 begin
  if FLoading then Exit;
  FEditOrder.Enabled:=SelectedOrder<>0; FOrderActions.Enabled:=SelectedOrder<>0; btnDuplicate.Enabled:=SelectedOrder<>0;
- FPurchaseOrder.Enabled:=SelectedOrder<>0;
+ FPurchaseOrder.Enabled:=SelectedOrder<>0; FJobSheet.Enabled:=SelectedOrder<>0;
  if SelectedOrder=0 then FOrderHeader.Caption:='No order selected' else FOrderHeader.Caption:=qOrders.FieldByName('ORDER_NO').AsString+' | '+qOrders.FieldByName('CUSTOMER_NAME').AsString+' | '+qOrders.FieldByName('STAGE_NAME').AsString+' '+qOrders.FieldByName('HOLD_STATUS').AsString;
  LoadJobs;
 end;
