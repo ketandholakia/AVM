@@ -26,7 +26,7 @@ type
     FOperator: TComboBox;
     FTabs: TTabControl;
     FCount: TLabel;
-    FAssign, FUpload: TButton;
+    FAssign, FUpload, FEditJob, FOpenOrder: TButton;
     FStageIds: TArray<Integer>;
     FStageNames: TArray<string>;
     FOperatorIds: TArray<Int64>;
@@ -39,6 +39,8 @@ type
     procedure OnAlert(Sender: TFDCustomEventAlerter; const EventName: string; const Argument: Variant);
     procedure SelectedChanged(DataSet: TDataSet);
     procedure AssignClick(Sender: TObject);
+    procedure EditJobClick(Sender: TObject);
+    procedure OpenOrderClick(Sender: TObject);
     procedure HistoryClick(Sender: TObject);
     procedure UploadClick(Sender: TObject);
     procedure RefreshClick(Sender: TObject);
@@ -98,7 +100,7 @@ type
 
 implementation
 
-uses uStageColors,uProofs,frmExistingApproval;
+uses uStageColors,uProofs,frmExistingApproval,frmJobEdit,frmOrderEdit;
 
 procedure TfrmArtworkBoard.DrawCell(Sender:TObject; const Rect:TRect; DataCol:Integer; Column:TColumn; State:TGridDrawState);
 begin DrawStageCell(FGrid,Rect,DataCol,Column,State); end;
@@ -435,7 +437,9 @@ begin
   FUpload := ButtonAt(Self,Top,'Submit version...',767,28,135,UploadClick);
   ButtonAt(Self,Top,'Versions / files',914,28,130,HistoryClick);
   ButtonAt(Self,Top,'Refresh',1056,28,85,RefreshClick);
-  LabelAt(Self,Top,'Double-click a job to view its artwork versions and files.',12,64,900,L);
+  LabelAt(Self,Top,'Double-click a job to view its artwork versions and files.',12,64,590,L);
+  FEditJob := ButtonAt(Self,Top,'Edit job',620,58,100,EditJobClick);
+  FOpenOrder := ButtonAt(Self,Top,'Open order',730,58,110,OpenOrderClick);
   Bottom := TPanel.Create(Self); Bottom.Parent := Self; Bottom.Align := alBottom; Bottom.Height := 44; Bottom.BevelOuter := bvNone;
   LabelAt(Self,Bottom,'',12,14,950,FCount);
   B := ButtonAt(Self,Bottom,'Close',1140,8,100,nil); B.ModalResult := mrCancel; B.Cancel := True;
@@ -505,7 +509,7 @@ begin
   try
     FQuery.Close; FQuery.Filtered := False;
     FQuery.SQL.Text := 'SELECT I.ID,I.JOB_NAME,I.ROW_VERSION,I.STAGE_ID,I.ASSIGNEE_ID,I.DUE_DATE,I.PRIORITY,' +
-      'O.ORDER_NO,O.CUST_PO_NO,O.STAGE_ID AS ORDER_STAGE,C.NAME AS CUSTOMER_NAME,S.NAME AS STAGE_NAME,S.COLOR AS STAGE_COLOR,U.FULL_NAME AS ASSIGNEE_NAME,' +
+      'O.ID AS ORDER_ID,O.ORDER_NO,O.CUST_PO_NO,O.STAGE_ID AS ORDER_STAGE,C.NAME AS CUSTOMER_NAME,S.NAME AS STAGE_NAME,S.COLOR AS STAGE_COLOR,U.FULL_NAME AS ASSIGNEE_NAME,' +
       'A.ARTWORK_CODE,V.VERSION_NO,A.APPROVAL_STATUS,CASE WHEN O.ON_HOLD_AT IS NULL THEN '''' ELSE ''Yes'' END AS ON_HOLD ' +
       'FROM ORDER_ITEMS I JOIN ORDERS O ON O.ID=I.ORDER_ID JOIN CUSTOMERS C ON C.ID=O.CUSTOMER_ID ' +
       'JOIN STAGES S ON S.ID=I.STAGE_ID LEFT JOIN APP_USERS U ON U.ID=I.ASSIGNEE_ID ' +
@@ -544,18 +548,23 @@ begin
 end;
 
 procedure TfrmArtworkBoard.SelectedChanged(DataSet: TDataSet);
-var Writable: Boolean; Stage: Integer;
+var Writable, HasSelection: Boolean; Stage, OrderStage: Integer;
 begin
   if FLoading then Exit;
-  Writable := FQuery.Active and not FQuery.IsEmpty; Stage := 0;
-  if Writable then
+  HasSelection := FQuery.Active and not FQuery.IsEmpty;
+  Writable := HasSelection; Stage := 0; OrderStage := 0;
+  if HasSelection then
   begin
     Stage := FQuery.FieldByName('STAGE_ID').AsInteger;
-    Writable := not (Stage in [7,8]) and not (FQuery.FieldByName('ORDER_STAGE').AsInteger in [7,8]) and
+    OrderStage := FQuery.FieldByName('ORDER_STAGE').AsInteger;
+    Writable := not (Stage in [7,8]) and not (OrderStage in [7,8]) and
       (FQuery.FieldByName('ON_HOLD').AsString='');
   end;
   FAssign.Enabled := Writable and AppSession.HasPermission('item.assign_operator');
   FUpload.Enabled := Writable and (Stage<>6) and AppSession.HasPermission('artwork.submit_version');
+  FEditJob.Enabled := HasSelection and not (Stage in [7,8]) and not (OrderStage in [7,8]) and
+    AppSession.HasPermission('order.edit');
+  FOpenOrder.Enabled := HasSelection;
 end;
 
 procedure TfrmArtworkBoard.FilterChanged(Sender: TObject);
@@ -617,6 +626,39 @@ begin
     except on E: Exception do ShowMessage(E.Message); end;
   finally Frm.Free; end;
   RefreshClick(nil);
+end;
+
+procedure TfrmArtworkBoard.EditJobClick(Sender: TObject);
+var Frm: TfrmJobEdit; ItemId, OrderId: Int64;
+begin
+  if not FEditJob.Enabled or FQuery.IsEmpty then Exit;
+  ItemId := FQuery.FieldByName('ID').AsLargeInt;
+  OrderId := FQuery.FieldByName('ORDER_ID').AsLargeInt;
+  AppSession.Touch;
+  try
+    Frm := TfrmJobEdit.Create(Self);
+    try
+      Frm.OpenJob(OrderId,ItemId);
+      Frm.ShowModal;
+    finally Frm.Free; end;
+    ReloadBoard;
+  except on E: Exception do ShowMessage('Cannot edit job: '+E.Message); end;
+end;
+
+procedure TfrmArtworkBoard.OpenOrderClick(Sender: TObject);
+var Frm: TfrmOrderEdit; OrderId: Int64;
+begin
+  if not FOpenOrder.Enabled or FQuery.IsEmpty then Exit;
+  OrderId := FQuery.FieldByName('ORDER_ID').AsLargeInt;
+  AppSession.Touch;
+  try
+    Frm := TfrmOrderEdit.Create(Self);
+    try
+      Frm.LoadOrder(OrderId);
+      Frm.ShowModal;
+    finally Frm.Free; end;
+    ReloadBoard;
+  except on E: Exception do ShowMessage('Cannot open order: '+E.Message); end;
 end;
 
 procedure TfrmArtworkBoard.OpenHistory(SubmitNow: Boolean);

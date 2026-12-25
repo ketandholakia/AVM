@@ -118,6 +118,7 @@ begin
 
   edtPONo := TEdit.Create(Self);
   edtPONo.Parent := pnlTop;
+  edtPONo.MaxLength := 256;
   edtPONo.SetBounds(390, 58, 180, 24);
 
   lblDue := TLabel.Create(Self);
@@ -517,7 +518,7 @@ begin
         Q.Connection := AppDB.Conn;
         Q.SQL.Text := 'SELECT ORDER_ID, ORDER_NO FROM SP_CREATE_ORDER(:cid, :po, :due, :uid, :fy)';
         Q.ParamByName('cid').AsLargeInt := CustId;
-        Q.ParamByName('po').AsString := Trim(edtPONo.Text);
+        Q.ParamByName('po').AsWideString := Trim(edtPONo.Text);
         if HasDue then Q.ParamByName('due').AsDate := Trunc(Due) else Q.ParamByName('due').Clear;
         Q.ParamByName('uid').AsLargeInt := AppSession.User.Id;
         Q.ParamByName('fy').AsString := FinYear;

@@ -24,7 +24,7 @@ uses
   FireDAC.Stan.Error;
 
 const
-  REQUIRED_DB_VERSION = 8;
+  REQUIRED_DB_VERSION = 10;
 
 type
   EConflict = class(Exception);

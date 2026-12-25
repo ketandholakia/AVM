@@ -120,7 +120,7 @@ procedure UpdateOrderHeader(Id:Int64; RowVersion:Integer; CustomerId:Int64; cons
 var Q:TFDQuery;
 begin
   if not AppSession.HasPermission('order.edit') then raise Exception.Create('You do not have permission to edit orders.');
-  if (Length(Trim(PO))>40) or (Length(Trim(Remarks))>500) then raise Exception.Create('PO must be at most 40 characters and remarks at most 500.');
+  if (Length(Trim(PO))>256) or (Length(Trim(Remarks))>500) then raise Exception.Create('PO must be at most 256 characters and remarks at most 500.');
   Q:=TFDQuery.Create(nil);
   try
     Q.Connection:=AppDB.Conn;

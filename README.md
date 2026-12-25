@@ -43,8 +43,9 @@ compiled binaries and client libraries are not committed.
    storage folder for your installation.
 3. Create an empty Firebird database with the **UTF8** default character set.
 4. Apply migrations `sql/001_initial_schema.sql` through
-   `sql/008_ctp_gangs.sql` in order, using a DDL-capable account. The application
-   requires schema version **8**.
+   `sql/010_runtime_role.sql` in order, as `SYSDBA` or a database owner whose login
+   is not `AWM_APP` or `AWM_ADMIN` (those names are blocked until migration 010
+   has run). The application requires schema version **10**.
 
 For example, in an authenticated `isql` session, create a new database at your
 chosen server-side path and run each script with `INPUT`. Never apply the initial
@@ -64,8 +65,24 @@ beside the executable; `--scripts=<folder>` overrides the location.
 For normal operation, supply the Firebird account password through
 `AWM_APP_PASSWORD`. An INI password is supported for local development, but the
 real `AWM.ini` is ignored by Git. Database service credentials and application
-user credentials are separate. Provision the service account with the required
-database privileges for your deployment.
+user credentials are separate.
+
+### Database service account
+
+Run the application as a limited login, not `SYSDBA`. Once the migrations are
+applied, have `SYSDBA` create the login if it does not exist:
+
+```sql
+CREATE USER AWM_APP PASSWORD '<secret>';
+```
+
+Migration 010 gives `AWM_APP` the `AWM_RUNTIME` role by default. For a different
+login name, run `GRANT DEFAULT AWM_RUNTIME TO USER <login>;`. If you had granted
+the old `AWM_APP` or `AWM_ADMIN` role to other logins, grant those logins again.
+
+**Backup limitation:** the in-app verified backup runs `gbak` with the account
+the application is signed in with. A limited login cannot do that, so take
+backups with `SYSDBA` or the database owner.
 
 The initial schema seeds application user `admin` with password `admin123` and
 requires a password change at first sign-in. This bootstrap account is separate

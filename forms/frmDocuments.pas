@@ -1,7 +1,7 @@
 unit frmDocuments;
 interface
-uses System.SysUtils,System.Classes,Data.DB,FireDAC.Comp.Client,FireDAC.Stan.Param,
-  Vcl.Forms,Vcl.Controls,Vcl.StdCtrls,Vcl.ExtCtrls,Vcl.DBGrids,uAWMGrid,Vcl.Grids,Vcl.Dialogs,
+uses System.SysUtils,System.Classes,System.IOUtils,Data.DB,FireDAC.Comp.Client,FireDAC.Stan.Param,
+  Winapi.WebView2,Vcl.Forms,Vcl.Controls,Vcl.StdCtrls,Vcl.ExtCtrls,Vcl.DBGrids,uAWMGrid,Vcl.Grids,Vcl.Dialogs,Vcl.Edge,
   dmDB,dmSession,uDocuments,frmArtwork;
 type
   TfrmDocuments=class(TArtworkForm)
@@ -11,6 +11,11 @@ type
     FScope:TComboBox;
     FQuery:TFDQuery;
     FGrid:TAWMDBGrid;
+    FPreviewHost:TPanel;
+    FPreview:TEdgeBrowser;
+    FPreviewStatus:TLabel;
+    FPreviewFile:string;
+    FPreviewing:Boolean;
     FAdd,FDownload:TButton;
     FStatus:TLabel;
     FLoading:Boolean;
@@ -21,8 +26,12 @@ type
     procedure DownloadClick(Sender:TObject);
     procedure RefreshClick(Sender:TObject);
     procedure Selected(DataSet:TDataSet);
+    procedure PreviewSelected(DataSet:TDataSet);
+    procedure PreviewCreated(Sender:TCustomEdgeBrowser; AResult:HResult);
+    procedure PreviewNavigated(Sender:TCustomEdgeBrowser; IsSuccess:Boolean; WebErrorStatus:COREWEBVIEW2_WEB_ERROR_STATUS);
   public
     constructor Create(AOwner:TComponent); override;
+    destructor Destroy; override;
     procedure Configure(OrderId,ItemId:Int64);
     procedure ConfigurePurchaseOrder(OrderId:Int64);
     procedure Reload;
@@ -33,14 +42,14 @@ begin Result:=TLabel.Create(Owner); Result.Parent:=Parent; Result.AutoSize:=Fals
 function DocButton(Owner:TComponent; Parent:TWinControl; const Text:string; X,Y,W:Integer; Handler:TNotifyEvent):TButton;
 begin Result:=TButton.Create(Owner); Result.Parent:=Parent; Result.SetBounds(X,Y,W,30); Result.Caption:=Text; Result.OnClick:=Handler; end;
 constructor TfrmDocuments.Create(AOwner:TComponent);
-var Top,Bottom:TPanel; Source:TDataSource; B:TButton;
+var Top,Bottom,GridHost:TPanel; Source:TDataSource; B:TButton;
   procedure Col(const Field,Title:string; W:Integer);
   var C:TColumn;
   begin C:=FGrid.Columns.Add; C.FieldName:=Field; C.Title.Caption:=Title; C.Width:=W; end;
 begin
   inherited;
   if not AppSession.PermissionsLoaded then raise Exception.Create('Sign in to view documents.');
-  Caption:='Order and job documents'; Width:=1120; Height:=650; Constraints.MinWidth:=1000; Constraints.MinHeight:=450;
+  Caption:='Order and job documents'; Width:=1120; Height:=760; Constraints.MinWidth:=1000; Constraints.MinHeight:=550;
   Top:=TPanel.Create(Self); Top.Parent:=Self; Top.Align:=alTop; Top.Height:=122; Top.BevelOuter:=bvNone;
   DocLabel(Self,Top,'Attach documents to',12,8,420);
   FScope:=TComboBox.Create(Self); FScope.Parent:=Top; FScope.SetBounds(12,32,470,25); FScope.Style:=csDropDownList; FScope.OnChange:=ScopeChanged;
@@ -53,11 +62,23 @@ begin
   FStatus:=DocLabel(Self,Bottom,'',12,12,960);
   B:=DocButton(Self,Bottom,'Close',990,7,100,nil); B.ModalResult:=mrCancel; B.Cancel:=True; B.Align:=alRight; B.AlignWithMargins:=True; B.Margins.SetBounds(8,7,12,7);
   FQuery:=TFDQuery.Create(Self); Source:=TDataSource.Create(Self); Source.DataSet:=FQuery;
-  FGrid:=TAWMDBGrid.Create(Self); FGrid.Parent:=Self; FGrid.Align:=alClient; FGrid.DataSource:=Source;
+  GridHost:=TPanel.Create(Self); GridHost.Parent:=Self; GridHost.Align:=alClient; GridHost.BevelOuter:=bvNone;
+  FPreviewHost:=TPanel.Create(Self); FPreviewHost.Parent:=Self; FPreviewHost.Align:=alBottom; FPreviewHost.Height:=330; FPreviewHost.BevelOuter:=bvNone;
+  FPreviewStatus:=DocLabel(Self,FPreviewHost,'Select a PDF attachment to preview it here.',8,6,1080);
+  FPreview:=TEdgeBrowser.Create(Self); FPreview.Parent:=FPreviewHost; FPreview.Align:=alClient; FPreview.AlignWithMargins:=True;
+  FPreview.OnCreateWebViewCompleted:=PreviewCreated; FPreview.OnNavigationCompleted:=PreviewNavigated;
+  FPreview.Margins.SetBounds(4,28,4,4); FPreview.Visible:=False;
+  FGrid:=TAWMDBGrid.Create(Self); FGrid.Parent:=GridHost; FGrid.Align:=alClient; FGrid.DataSource:=Source;
   FGrid.ReadOnly:=True; FGrid.Options:=(FGrid.Options-[dgEditing])+[dgRowSelect]; FGrid.OnDblClick:=DownloadClick;
   Col('ORIGINAL_NAME','Document',350); Col('DOCUMENT_TYPE','Document type',130); Col('SIZE_BYTES','Size (bytes)',110); Col('UPLOADED_AT','Added at',160);
   Col('UPLOADED_BY_NAME','Added by',180); Col('SHA256','SHA-256',500);
-  FQuery.AfterScroll:=Selected; FAdd.Enabled:=False; FDownload.Enabled:=False;
+  FQuery.AfterScroll:=PreviewSelected; FAdd.Enabled:=False; FDownload.Enabled:=False;
+end;
+destructor TfrmDocuments.Destroy;
+begin
+  if Assigned(FPreview) then FPreview.Navigate('about:blank');
+  if FPreviewFile<>'' then try TFile.Delete(FPreviewFile); except end;
+  inherited;
 end;
 function TfrmDocuments.Scope:TDocumentScope;
 begin
@@ -103,6 +124,37 @@ procedure TfrmDocuments.ScopeChanged(Sender:TObject);
 begin if FLoading then Exit; AppSession.Touch; try Reload; except on E:Exception do ShowMessage(E.Message); end; end;
 procedure TfrmDocuments.Selected(DataSet:TDataSet);
 begin FDownload.Enabled:=FQuery.Active and not FQuery.IsEmpty; end;
+procedure TfrmDocuments.PreviewSelected(DataSet:TDataSet);
+var Name,Ext,Path,Url:string;
+begin
+  Selected(DataSet);
+  if FPreviewing then Exit;
+  FPreviewing:=True;
+  try
+    FPreview.Visible:=False;
+    if FPreviewFile<>'' then begin try TFile.Delete(FPreviewFile); except end; FPreviewFile:=''; end;
+    if not FQuery.Active or FQuery.IsEmpty then begin FPreviewStatus.Caption:='Select a PDF attachment to preview it here.'; FPreviewing:=False; Exit; end;
+    Name:=FQuery.FieldByName('ORIGINAL_NAME').AsString; Ext:=TPath.GetExtension(Name);
+    if not SameText(Ext,'.pdf') then begin FPreviewStatus.Caption:='Preview is available for PDF attachments.'; FPreviewing:=False; Exit; end;
+    Path:=TPath.Combine(TPath.GetTempPath,'AWM-PO-preview-'+TGUID.NewGuid.ToString+'.pdf');
+    ExportDocument(FQuery.FieldByName('ID').AsLargeInt,Path); FPreviewFile:=Path;
+    Url:='file:///'+StringReplace(Path,'\','/',[rfReplaceAll]);
+    FPreviewStatus.Caption:='Loading PDF preview: '+Name; FPreview.Visible:=True; FPreview.Navigate(Url);
+  except on E:Exception do begin FPreviewStatus.Caption:='PDF preview unavailable: '+E.Message; FPreview.Visible:=False; end; end;
+  FPreviewing:=False;
+end;
+procedure TfrmDocuments.PreviewCreated(Sender:TCustomEdgeBrowser; AResult:HResult);
+begin
+  if AResult < 0 then
+    FPreviewStatus.Caption:='PDF preview failed to start (WebView2 error $'+IntToHex(Cardinal(AResult),8)+'). Install or repair the Microsoft Edge WebView2 Runtime.';
+end;
+procedure TfrmDocuments.PreviewNavigated(Sender:TCustomEdgeBrowser; IsSuccess:Boolean; WebErrorStatus:COREWEBVIEW2_WEB_ERROR_STATUS);
+begin
+  if not IsSuccess then
+    FPreviewStatus.Caption:='PDF could not be rendered by the embedded browser (WebView2 status '+IntToStr(Ord(WebErrorStatus))+')'
+  else
+    FPreviewStatus.Caption:='PDF preview loaded.';
+end;
 procedure TfrmDocuments.AddClick(Sender:TObject);
 var Dialog:TOpenDialog; Paths:TArray<string>; I:Integer;
 begin
