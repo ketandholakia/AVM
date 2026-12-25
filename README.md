@@ -18,6 +18,10 @@ is named AWM; its source repository is `ketandholakia/AVM`.
 - Windows and Delphi 12 Athens with VCL and FireDAC; the current target is Win32.
 - Firebird 5 server and command-line tools (`isql`, `gbak`).
 - A compatible **32-bit** Firebird client library available to the application.
+- For the PDF preview on the Documents screen: the Microsoft Edge WebView2
+  Runtime, and the **32-bit** `WebView2Loader.dll` beside `AWM.exe` on every PC.
+  The loader is in `build/native/x86/` of Microsoft's `Microsoft.Web.WebView2`
+  NuGet package, or install **EdgeView2 SDK** from Delphi's GetIt manager.
 
 VittixDBGridController runtime sources are included under `third_party/`.
 Installing its IDE package is optional for building this project. Its MIT license
