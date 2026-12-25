@@ -1,5 +1,6 @@
 VittixDBGridController
 Upstream: https://github.com/ketandholakia/VittixDBGridController
-Source: installed local checkout, commit e75fd8134e12a8791cf015a2ba5912557639c92a
+Source: installed local checkout, branch grid-dev, commit 6514465291449697d2ec3ab3c22e37444601e8e7
+Version: 2.3.0-rc.1 plus later fixes
 License: MIT (see LICENSE). Runtime sources copied without modification.
 AWM statically links these sources; IDE package installation is optional for building AWM.

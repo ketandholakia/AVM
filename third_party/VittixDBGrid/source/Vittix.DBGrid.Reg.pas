@@ -70,23 +70,26 @@ begin
     TVittixDBGridColumnInfo, 'AggregationType', TVittixAggregationTypeProperty);
 
   RegisterPropertiesInCategory(sLayoutCategoryName, TVittixDBGrid,
-    ['FrozenColumns']);
+    ['FrozenColumns', 'RightFrozenColumns']);
   RegisterPropertiesInCategory(sAppearanceCategoryName, TVittixDBGrid,
     ['FooterVisible', 'AlternatingRowColors', 'AlternateRowColor',
      'ShowSortArrows', 'ShowFilterIndicators']);
   RegisterPropertiesInCategory(sBehaviorCategoryName, TVittixDBGrid,
     ['IncrementalSearch', 'IncrementalSearchMode',
-     'IncrementalSearchTimeout', 'CopyIncludeHeaders', 'FilterMode',
+     'IncrementalSearchTimeout', 'CopyIncludeHeaders', 'AllowPaste', 'FilterMode',
      'HeaderMenu']);
   RegisterPropertiesInCategory('Persistence', TVittixDBGrid,
     ['LayoutStorageFileName', 'ChooserStateFileName',
-     'FilterHistoryFileName', 'FilterSetsFileName', 'PersistenceRootPath']);
+     'FilterHistoryFileName', 'FilterSetsFileName', 'PersistenceRootPath',
+     'AutoSaveLayout', 'PersistTriggers', 'LayoutSchemaVersion',
+     'AutoSaveDebounceMs']);
 
   RegisterPropertiesInCategory(sLayoutCategoryName, TVittixDBGridColumnInfo,
-    ['Pinned', 'TitleCaption']);
+    ['Pinned', 'PinnedRight', 'TitleCaption']);
   RegisterPropertiesInCategory(sAppearanceCategoryName,
     TVittixDBGridColumnInfo,
-    ['DisplayFormat', 'FooterText', 'CellConditions', 'ExportCaption']);
+    ['DisplayFormat', 'FooterText', 'FooterPrefix', 'FooterSuffix',
+     'CellConditions', 'ExportCaption']);
   RegisterPropertiesInCategory(sBehaviorCategoryName,
     TVittixDBGridColumnInfo,
     ['ExportInclude', 'EditorKind', 'PickItems', 'HasMin', 'MinValue',

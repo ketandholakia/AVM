@@ -5,9 +5,12 @@ interface
 uses
   System.Classes,
   System.SysUtils,
+  System.Generics.Collections,
+  Data.DB,
   Vcl.Forms,
   Vcl.Controls,
   Vcl.StdCtrls,
+  Vcl.CheckLst,
   Vcl.ExtCtrls,
   Vcl.DBGrids,
   Vcl.Menus,
@@ -15,9 +18,16 @@ uses
   Vcl.Graphics,
   Winapi.Messages,
   Vittix.DBGrid.ColumnInfo,
-  Vittix.DBGrid.Filter.Engine;
+  Vittix.DBGrid.Filter.Engine,
+  Vittix.DBGrid.Diagnostics;
 
 type
+  /// One value in the checklist view.
+  TVittixFilterListEntry = record
+    Text: string; // display text; '' is blank
+    Checked: Boolean;
+  end;
+
   /// <summary>
   /// Popup dialog for editing a column filter
   /// </summary>
@@ -35,6 +45,26 @@ type
     FLabelTitle: TLabel;
     FValidationLabel: TLabel;
     FUseDistinctValuesOnly: Boolean;
+
+    // Distinct values as displayed and as stored (AsString). Which one the
+    // value list offers depends on how the engine reads the operand.
+    FShownValues: TStringList;
+    FRawValues: TStringList;
+    FValueFieldType: TFieldType;
+    FListsRawValues: Boolean;
+    FValuesLoaded: Boolean;
+
+    // Checklist view. Ticks live in FEntries, so searching keeps them.
+    FListMode, FListLoaded, FListIncomplete, FListBlocked: Boolean;
+    // True: write the unticked values (new values show); False: the ticked.
+    FExclude: Boolean;
+    FEntries: TList<TVittixFilterListEntry>;
+    FShownEntries: TList<Integer>;
+    FListPanel: TPanel;
+    FSearchEdit: TEdit;
+    FCheckList: TCheckListBox;
+    FCountLabel: TLabel;
+    FBtnView: TButton;
 
     FColumnInfo: TVittixDBGridColumnInfo;
     FOriginalText: string;
@@ -60,6 +90,22 @@ type
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure ComboChange(Sender: TObject);
     procedure LoadDistinctValues;
+    function OperandIsTyped: Boolean;
+    procedure RefreshValueList;
+    procedure OperatorChange(Sender: TObject);
+    procedure CreateListControls;
+    procedure ShowView(AList: Boolean);
+    procedure BtnViewClick(Sender: TObject);
+    procedure LoadOperatorValues;
+    procedure LoadListValues;
+    procedure RebuildShownList;
+    procedure SyncListChecks;
+    procedure SearchChange(Sender: TObject);
+    procedure CheckListClick(Sender: TObject);
+    procedure SetShownChecked(AChecked: Boolean);
+    function AllShownChecked: Boolean;
+    function TryBuildSelection(out AText: string): Boolean;
+    function UpdateListState: Boolean;
     function ValidateInput: Boolean;
     function GetOperatorPrefix: string;
     function OperatorIndexFromPrefix(const Prefix: string): Integer;
@@ -80,6 +126,7 @@ type
       AOwner: TComponent;
       AColumnInfo: TVittixDBGridColumnInfo
     ); reintroduce;
+    destructor Destroy; override;
 
     /// <summary>Opens a filter editor for AColumnInfo. Applies the filter
     /// on OK and returns True; returns False on cancel or nil metadata.
@@ -96,6 +143,18 @@ type
     procedure ExecuteClearHistoryShortcut;
     function GetButtonShortcutSummaryText: string;
 
+    // Checklist view. Indexes address the shown values, in list order.
+    function ListValueCount: Integer;
+    function ListValueCaption(AIndex: Integer): string;
+    function ListValueChecked(AIndex: Integer): Boolean;
+    procedure SetListValueChecked(AIndex: Integer; AChecked: Boolean);
+    procedure SetListSearch(const AText: string);
+    procedure ToggleSelectAll;
+
+    property ListMode: Boolean read FListMode;
+    /// <summary>True when the list may lack some of the column's values.
+    /// </summary>
+    property ListIncomplete: Boolean read FListIncomplete;
     property OperatorIndex: Integer read GetOperatorIndex;
     property FilterText: string read GetFilterText write SetFilterText;
     property UseDistinctValuesOnly: Boolean read FUseDistinctValuesOnly write FUseDistinctValuesOnly;
@@ -104,11 +163,12 @@ type
 implementation
 
 uses
-  Data.DB,
   System.IOUtils,
   System.IniFiles,
   System.Math,
-  System.Generics.Collections,
+  System.StrUtils,
+  Vittix.DBGrid.Strings, Vittix.DBGrid.Paging.GlobalScroll,
+  Vittix.DBGrid.Provider,
   Vcl.Dialogs,
   Vittix.DBGrid,
   Vittix.DBGrid.Controller,
@@ -118,7 +178,8 @@ uses
 var
   GFilterHistory: TObjectDictionary<string, TStringList>;
 const
-  BlankValueCaption = '(Blank)';
+  OperatorViewHeight = 140;
+  ListViewHeight = 400;
 
 { TVittixDBGridFilterPopup }
 
@@ -136,7 +197,8 @@ var
   OperatorIndex: Integer;
   Value: string;
 begin
-  if AText = '' then
+  // A list filter belongs to the checklist view, not the operator editors.
+  if (AText = '') or VittixFilterIsListText(AText) then
   begin
     FRecentCombo.Text := '';
     Exit;
@@ -158,6 +220,7 @@ constructor TVittixDBGridFilterPopup.CreatePopup(
 var
   LHistory: TStringList;
   I: Integer;
+  ListFilter, ListAvailable: Boolean;
 begin
   inherited CreateNew(AOwner);
 
@@ -167,6 +230,11 @@ begin
   FColumnInfo := AColumnInfo;
   FOriginalText := '';
   FUseDistinctValuesOnly := False;
+  FShownValues := TStringList.Create;
+  FRawValues := TStringList.Create;
+  FValueFieldType := ftUnknown;
+  FEntries := TList<TVittixFilterListEntry>.Create;
+  FShownEntries := TList<Integer>.Create;
 
   // Per-grid persistence settings: the controller passes the grid as owner,
   // so resolve root path / history file from the grid itself instead of the
@@ -186,7 +254,7 @@ begin
   FOperatorHistoryKey := FHistoryKey + '.operator';
 
   // Dialog Setup
-  Caption := 'Filter Column';
+  Caption := SVittixFilterColumn;
   BorderStyle := bsDialog;
   Position := poScreenCenter;
   // Widened for the Saved filters button; the button panel packs its
@@ -202,7 +270,7 @@ begin
   FLabelTitle.Align := alTop;
   FLabelTitle.AlignWithMargins := True;
   FLabelTitle.Margins.SetBounds(12, 12, 12, 0);
-  FLabelTitle.Caption := Format('Filter for "%s":', [AColumnInfo.FieldName]);
+  FLabelTitle.Caption := Format(SVittixFilterFor, [AColumnInfo.FieldName]);
   FLabelTitle.Font.Style := [fsBold];
 
   // Button Panel (Bottom)
@@ -224,7 +292,7 @@ begin
   // Buttons
   FBtnCancel := TButton.Create(Self);
   FBtnCancel.Parent := FButtonPanel;
-  FBtnCancel.Caption := 'Cancel';
+  FBtnCancel.Caption := SVittixCancel;
   FBtnCancel.ModalResult := mrCancel;
   FBtnCancel.Align := alRight;
   FBtnCancel.AlignWithMargins := True;
@@ -233,7 +301,7 @@ begin
 
   FBtnOK := TButton.Create(Self);
   FBtnOK.Parent := FButtonPanel;
-  FBtnOK.Caption := 'OK';
+  FBtnOK.Caption := SVittixOK;
   FBtnOK.ModalResult := mrOk;
   FBtnOK.Align := alRight;
   FBtnOK.AlignWithMargins := True;
@@ -243,7 +311,7 @@ begin
 
   FBtnClear := TButton.Create(Self);
   FBtnClear.Parent := FButtonPanel;
-  FBtnClear.Caption := 'Clear Filter';
+  FBtnClear.Caption := SVittixClearFilter;
   FBtnClear.Align := alLeft;
   FBtnClear.AlignWithMargins := True;
   FBtnClear.Margins.SetBounds(8, 8, 4, 8);
@@ -252,7 +320,7 @@ begin
 
   FBtnClearHistory := TButton.Create(Self);
   FBtnClearHistory.Parent := FButtonPanel;
-  FBtnClearHistory.Caption := 'Clear History';
+  FBtnClearHistory.Caption := SVittixClearHistory;
   FBtnClearHistory.Align := alLeft;
   FBtnClearHistory.AlignWithMargins := True;
   FBtnClearHistory.Margins.SetBounds(4, 8, 4, 8);
@@ -263,7 +331,7 @@ begin
   // Disabled when the owner is not a Vittix grid with a controller.
   FBtnSaved := TButton.Create(Self);
   FBtnSaved.Parent := FButtonPanel;
-  FBtnSaved.Caption := 'Saved...';
+  FBtnSaved.Caption := SVittixSaved;
   FBtnSaved.Align := alLeft;
   FBtnSaved.AlignWithMargins := True;
   FBtnSaved.Margins.SetBounds(4, 8, 4, 8);
@@ -303,8 +371,10 @@ begin
   FOperatorCombo.Style := csDropDownList;
   // Combo items come from the shared operator table; its index order is the
   // persistence contract (stored OperatorIndex values).
+  // The list operators stay at the end of the table and are not offered.
   for I := 0 to VittixFilterOperatorCount - 1 do
-    FOperatorCombo.Items.Add(VittixFilterOperatorDefinition(I).DisplayName);
+    if not (VittixFilterOperatorDefinition(I).Mode in [vfmInList, vfmNotInList]) then
+      FOperatorCombo.Items.Add(VittixFilterOperatorDefinition(I).DisplayName);
   FOperatorCombo.ItemIndex := 0;
   
   // Load existing filter
@@ -315,35 +385,116 @@ begin
   // so the combo shows what the user originally picked.
   if (FOperatorCombo.ItemIndex = OperatorIndexFromPrefix('empty')) and
      (Trim(FRecentCombo.Text) = '') then
-    FRecentCombo.Text := BlankValueCaption;
+    FRecentCombo.Text := SVittixBlankValue;
 
   if GFilterHistory.TryGetValue(FHistoryKey, LHistory) then
     FRecentCombo.Items.Assign(LHistory);
 
-  // Persisted-history suggestions (INI, per-grid file) may only pre-fill the
-  // dialog when the column has no active filter. In-memory operator memory
-  // is deliberately NOT consulted: its key is owner-class based, so it leaks
-  // between grids and sessions with the same field name.
-  if FOriginalText = '' then
-  begin
-    LoadDistinctValues;
-    LoadPersistedHistory;
-  end
-  else
-    LoadDistinctValues;
-  
-  // Select all text so user can type to replace immediately
-  FRecentCombo.SelectAll;
+  // A column already holding a list opens as a list whatever the style; one
+  // holding an operator filter opens in the operator editors.
+  ListFilter := VittixFilterIsListText(FOriginalText);
+  ListAvailable := ListFilter or ((AOwner is TVittixDBGrid) and
+    (TVittixDBGrid(AOwner).FilterPopupStyle = vfpChecklist));
+  if ListAvailable then
+    CreateListControls;
 
-  ActiveControl := FRecentCombo;
+  if ListAvailable and (ListFilter or (FOriginalText = '')) then
+    ShowView(True)
+  else
+  begin
+    // Persisted-history suggestions (INI, per-grid file) may only pre-fill the
+    // dialog when the column has no active filter. In-memory operator memory
+    // is deliberately NOT consulted: its key is owner-class based, so it leaks
+    // between grids and sessions with the same field name.
+    LoadOperatorValues;
+    if FOriginalText = '' then
+      LoadPersistedHistory;
+    // Persisted history may have changed the operator after the scan.
+    RefreshValueList;
+    if ListAvailable then
+      ShowView(False);
+  end;
+
+  if not FListMode then
+  begin
+    // Select all text so user can type to replace immediately
+    FRecentCombo.SelectAll;
+    ActiveControl := FRecentCombo;
+  end;
   FRecentCombo.OnChange := ComboChange;
+  FOperatorCombo.OnChange := OperatorChange;
+end;
+
+destructor TVittixDBGridFilterPopup.Destroy;
+begin
+  FShownValues.Free;
+  FRawValues.Free;
+  FEntries.Free;
+  FShownEntries.Free;
+  inherited;
+end;
+
+// True when the engine parses the operand for this field and operator, so the
+// value must be in its parseable form. Otherwise the engine compares it with
+// the field's display text.
+function TVittixDBGridFilterPopup.OperandIsTyped: Boolean;
+const
+  DateTypes = [ftDate, ftTime, ftDateTime, ftTimeStamp];
+  NumericTypes = [ftShortint, ftByte, ftSmallint, ftWord, ftInteger,
+    ftLongWord, ftLargeint, ftAutoInc, ftSingle, ftFloat, ftExtended,
+    ftCurrency, ftBCD, ftFMTBcd];
+begin
+  case VittixFilterOperatorDefinition(FOperatorCombo.ItemIndex).Mode of
+    vfmGreaterThan, vfmGreaterOrEqual, vfmLessThan, vfmLessOrEqual,
+    vfmBetween, vfmNotBetween:
+      Result := FValueFieldType in DateTypes + NumericTypes;
+    vfmEquals, vfmNotEquals:
+      Result := FValueFieldType in DateTypes;
+  else
+    Result := False;
+  end;
+end;
+
+// Swaps the listed values when the operator changes how they are read,
+// keeping the history entries and whatever the user has typed.
+procedure TVittixDBGridFilterPopup.RefreshValueList;
+var
+  Typed: Boolean;
+  Text: string;
+  History: TStringList;
+begin
+  Typed := OperandIsTyped;
+  if Typed = FListsRawValues then
+    Exit;
+  FListsRawValues := Typed;
+
+  Text := FRecentCombo.Text;
+  FRecentCombo.Items.BeginUpdate;
+  try
+    FRecentCombo.Items.Clear;
+    if GFilterHistory.TryGetValue(FHistoryKey, History) then
+      FRecentCombo.Items.Assign(History);
+    if Typed then
+      FRecentCombo.Items.AddStrings(FRawValues)
+    else
+      FRecentCombo.Items.AddStrings(FShownValues);
+  finally
+    FRecentCombo.Items.EndUpdate;
+  end;
+  FRecentCombo.Text := Text;
+end;
+
+procedure TVittixDBGridFilterPopup.OperatorChange(Sender: TObject);
+begin
+  RefreshValueList;
+  ValidateInput;
 end;
 
 function TVittixDBGridFilterPopup.NormalizeDisplayFilterText(
   const Value: string): string;
 begin
   if SameText(Trim(Value), 'empty') then
-    Exit(BlankValueCaption);
+    Exit(SVittixBlankValue);
   Result := Value;
 end;
 
@@ -371,6 +522,7 @@ begin
 
   FRecentCombo.Text := '';
   FOperatorCombo.ItemIndex := 0;
+  RefreshValueList;
   ValidateInput;
 end;
 
@@ -431,6 +583,8 @@ begin
     ModalResult := mrCancel;
     Key := 0;
   end;
+  if (Key = VK_RETURN) and FListMode and not FBtnOK.Enabled then
+    Key := 0;
   if Key = VK_RETURN then
   begin
     ApplyChanges;
@@ -446,7 +600,14 @@ end;
 
 procedure TVittixDBGridFilterPopup.BtnClearClick(Sender: TObject);
 begin
-  FRecentCombo.Text := '';
+  if FListMode then
+  begin
+    FSearchEdit.Text := '';
+    SetShownChecked(True);
+    FExclude := True;
+  end
+  else
+    FRecentCombo.Text := '';
   ApplyChanges;
   ModalResult := mrOk;
 end;
@@ -511,12 +672,23 @@ var
   Grid: TDBGrid;
   DataSet: TDataSet;
   Field: TField;
-  Values: TStringList;
-  Seen: TDictionary<string, Byte>;
+  Seen: array[Boolean] of TDictionary<string, Byte>;
   Bookmark: TBookmark;
-  Value: string;
-  ValueKey: string;
+  Shown: string;
   HasBlank: Boolean;
+  RowsVisited: Integer;
+
+  procedure AddDistinct(Raw: Boolean; Values: TStringList; const Value: string);
+  var
+    Key: string;
+  begin
+    Key := AnsiUpperCase(Value);
+    if (Value = '') or Seen[Raw].ContainsKey(Key) then
+      Exit;
+    Seen[Raw].Add(Key, 0);
+    Values.Add(Value);
+  end;
+
 begin
   if not (Owner is TDBGrid) then
     Exit;
@@ -533,11 +705,16 @@ begin
   Field := DataSet.FindField(FColumnInfo.FieldName);
   if not Assigned(Field) then
     Exit;
+  FValueFieldType := Field.DataType;
 
-  Values := TStringList.Create;
-  Seen := nil;
+  TVittixDBGridDiagnostics.Inc(vdcDistinctValueScanCalls);
+  RowsVisited := 0;
+
+  Seen[False] := nil;
+  Seen[True] := nil;
   try
-    Seen := TDictionary<string, Byte>.Create;
+    Seen[False] := TDictionary<string, Byte>.Create;
+    Seen[True] := TDictionary<string, Byte>.Create;
     HasBlank := False;
 
     Bookmark := nil;
@@ -548,21 +725,22 @@ begin
       DataSet.First;
       while not DataSet.Eof do
       begin
+        Inc(RowsVisited);
         if Field.IsNull then
           HasBlank := True
         else
         begin
-          Value := Trim(Field.AsString);
-          if Value = '' then
+          // The same text the engine matches against.
+          if Field.DataType in [ftMemo, ftWideMemo, ftFmtMemo] then
+            Shown := Trim(Field.AsString)
+          else
+            Shown := Trim(Field.DisplayText);
+          if Shown = '' then
             HasBlank := True
           else
           begin
-            ValueKey := AnsiUpperCase(Value);
-            if not Seen.ContainsKey(ValueKey) then
-            begin
-              Seen.Add(ValueKey, 0);
-              Values.Add(Value);
-            end;
+            AddDistinct(False, FShownValues, Shown);
+            AddDistinct(True, FRawValues, Trim(Field.AsString));
           end;
         end;
         DataSet.Next;
@@ -583,14 +761,22 @@ begin
       end;
     end;
 
-    Values.Sort;
+    FShownValues.Sort;
+    FRawValues.Sort;
     if HasBlank then
-      FRecentCombo.Items.Add(BlankValueCaption);
-    if Values.Count > 0 then
-      FRecentCombo.Items.AddStrings(Values);
+    begin
+      FShownValues.Insert(0, SVittixBlankValue);
+      FRawValues.Insert(0, SVittixBlankValue);
+    end;
+    FListsRawValues := OperandIsTyped;
+    if FListsRawValues then
+      FRecentCombo.Items.AddStrings(FRawValues)
+    else
+      FRecentCombo.Items.AddStrings(FShownValues);
   finally
-    Seen.Free;
-    Values.Free;
+    TVittixDBGridDiagnostics.Inc(vdcDistinctValueRowsVisited, RowsVisited);
+    Seen[False].Free;
+    Seen[True].Free;
   end;
 end;
 
@@ -601,6 +787,9 @@ var
   I: Integer;
   Found: Boolean;
 begin
+  if FListMode then
+    Exit(UpdateListState);
+
   IsValid := True;
   ErrMsg := '';
 
@@ -618,7 +807,7 @@ begin
   if IsValid and FUseDistinctValuesOnly and (Trim(FRecentCombo.Text) <> '') and
     not VittixFilterOperatorDefinition(FOperatorCombo.ItemIndex).IsWordOperator then
   begin
-    if SameText(Trim(FRecentCombo.Text), BlankValueCaption) then
+    if SameText(Trim(FRecentCombo.Text), SVittixBlankValue) then
     begin
       FOperatorCombo.ItemIndex := OperatorIndexFromPrefix('empty');
       Exit(True);
@@ -633,7 +822,7 @@ begin
     if not Found then
     begin
       IsValid := False;
-      ErrMsg := 'Value must match one of the available items.';
+      ErrMsg := SVittixValueNotListed;
     end;
   end;
 
@@ -659,6 +848,18 @@ var
   Idx: Integer;
 begin
   if not Assigned(FColumnInfo) then Exit;
+
+  if FListMode then
+  begin
+    // Blocked lists can still be cleared; history never stores lists.
+    if not TryBuildSelection(NewText) then Exit;
+    if (NewText <> '') and not UpdateListState then Exit;
+    if NewText = FOriginalText then Exit;
+    FColumnInfo.FilterText := NewText;
+    FColumnInfo.HasFilter := NewText <> '';
+    FOriginalText := NewText;
+    Exit;
+  end;
 
   // Only apply if valid
   if not ValidateInput then Exit;
@@ -752,6 +953,497 @@ begin
   end;
 end;
 
+{ --- Checklist view --- }
+
+procedure TVittixDBGridFilterPopup.LoadOperatorValues;
+begin
+  if FValuesLoaded then
+    Exit;
+  FValuesLoaded := True;
+  LoadDistinctValues;
+end;
+
+procedure TVittixDBGridFilterPopup.CreateListControls;
+begin
+  BorderStyle := bsSizeable;
+  BorderIcons := [biSystemMenu];
+  // Room for the extra view button beside the operator view's buttons.
+  ClientWidth := 600;
+  Constraints.MinWidth := Width;
+  // Keep the labels above the panel that fills the rest.
+  FLabelTitle.Top := 0;
+
+  FListPanel := TPanel.Create(Self);
+  FListPanel.Parent := Self;
+  FListPanel.Align := alClient;
+  FListPanel.BevelOuter := bvNone;
+  FListPanel.Visible := False;
+
+  FSearchEdit := TEdit.Create(Self);
+  FSearchEdit.Parent := FListPanel;
+  FSearchEdit.Align := alTop;
+  FSearchEdit.AlignWithMargins := True;
+  FSearchEdit.Margins.SetBounds(12, 6, 12, 0);
+  FSearchEdit.TextHint := SVittixSearchValues;
+  FSearchEdit.OnChange := SearchChange;
+
+  FCountLabel := TLabel.Create(Self);
+  FCountLabel.Parent := FListPanel;
+  FCountLabel.Align := alBottom;
+  FCountLabel.AlignWithMargins := True;
+  FCountLabel.Margins.SetBounds(12, 2, 12, 0);
+
+  FCheckList := TCheckListBox.Create(Self);
+  FCheckList.Parent := FListPanel;
+  FCheckList.Align := alClient;
+  FCheckList.AlignWithMargins := True;
+  FCheckList.Margins.SetBounds(12, 6, 12, 0);
+  FCheckList.OnClickCheck := CheckListClick;
+
+  FBtnView := TButton.Create(Self);
+  FBtnView.Parent := FButtonPanel;
+  FBtnView.Align := alLeft;
+  FBtnView.AlignWithMargins := True;
+  FBtnView.Margins.SetBounds(4, 8, 4, 8);
+  FBtnView.Width := 100;
+  FBtnView.Left := FBtnClear.Left + FBtnClear.Width + 1;
+  FBtnView.OnClick := BtnViewClick;
+end;
+
+procedure TVittixDBGridFilterPopup.ShowView(AList: Boolean);
+begin
+  FListMode := AList;
+  if AList then
+    ClientHeight := ListViewHeight
+  else
+    ClientHeight := OperatorViewHeight;
+  FRecentCombo.Visible := not AList;
+  FOperatorCombo.Visible := not AList;
+  FBtnClearHistory.Visible := not AList;
+  FValidationLabel.Visible := False;
+  if FListPanel = nil then
+    Exit;
+  FListPanel.Visible := AList;
+  if AList then
+  begin
+    FBtnView.Caption := SVittixCondition;
+    if not FListLoaded then
+      LoadListValues;
+    UpdateListState;
+  end
+  else
+  begin
+    FBtnView.Caption := SVittixValues;
+    FBtnOK.Enabled := True;
+  end;
+end;
+
+procedure TVittixDBGridFilterPopup.BtnViewClick(Sender: TObject);
+begin
+  if FListMode then
+  begin
+    ShowView(False);
+    LoadOperatorValues;
+    RefreshValueList;
+    ValidateInput;
+  end
+  else
+    ShowView(True);
+end;
+
+procedure TVittixDBGridFilterPopup.LoadListValues;
+var
+  Grid: TVittixDBGrid;
+  Controller: TVittixDBGridController;
+  DataSet: TDataSet;
+  Field: TField;
+  Values, Supplied: TStringList;
+  Seen, Listed: TDictionary<string, Byte>;
+  Filtered: TArray<string>;
+  Entry: TVittixFilterListEntry;
+  Bookmark: TBookmark;
+  Value: string;
+  MaxValues, OperatorIndex, RowsVisited: Integer;
+  HasBlank, FilterBlank, Handled, IsList, Ignoring: Boolean;
+
+  procedure AddValue(const AValue: string);
+  var
+    Key: string;
+  begin
+    if AValue = '' then
+    begin
+      HasBlank := True;
+      Exit;
+    end;
+    Key := AnsiUpperCase(AValue);
+    if Seen.ContainsKey(Key) then
+      Exit;
+    if (MaxValues > 0) and (Values.Count >= MaxValues) then
+    begin
+      FListIncomplete := True;
+      Exit;
+    end;
+    Seen.Add(Key, 0);
+    Values.Add(AValue);
+  end;
+
+  procedure AddEntry(const AText: string);
+  var
+    InFilter: Boolean;
+  begin
+    if AText = '' then
+      InFilter := FilterBlank
+    else
+      InFilter := Listed.ContainsKey(AnsiUpperCase(AText));
+    Entry.Text := AText;
+    // Excluding: ticked unless named. Including: ticked only if named.
+    Entry.Checked := InFilter <> FExclude;
+    FEntries.Add(Entry);
+  end;
+
+begin
+  FListLoaded := True;
+  FListIncomplete := False;
+  FEntries.Clear;
+  Grid := nil;
+  if Owner is TVittixDBGrid then
+    Grid := TVittixDBGrid(Owner);
+  Controller := PopupOwnerController(Self);
+  FListBlocked := (Controller <> nil) and Controller.ColumnFiltersOverridden;
+  MaxValues := 0;
+  if Grid <> nil then
+    MaxValues := Grid.FilterListMaxValues;
+
+  Filtered := nil;
+  FilterBlank := False;
+  IsList := VittixFilterTryParseOperatorText(FOriginalText, OperatorIndex, Value)
+    and (VittixFilterOperatorDefinition(OperatorIndex).Mode in
+      [vfmInList, vfmNotInList]);
+  FExclude := not IsList or
+    (VittixFilterOperatorDefinition(OperatorIndex).Mode = vfmNotInList);
+  if IsList then
+    VittixFilterTryParseList(Value, Filtered, FilterBlank);
+
+  HasBlank := False;
+  Values := TStringList.Create;
+  Seen := TDictionary<string, Byte>.Create;
+  Listed := TDictionary<string, Byte>.Create;
+  try
+    Handled := False;
+    if (Grid <> nil) and Assigned(Grid.OnGetFilterValues) then
+    begin
+      Supplied := TStringList.Create;
+      try
+        Grid.OnGetFilterValues(Grid, FColumnInfo.FieldName, Supplied, Handled);
+        if Handled then
+          for Value in Supplied do
+            AddValue(Trim(Value));
+      finally
+        Supplied.Free;
+      end;
+    end;
+
+    DataSet := nil;
+    if (Grid <> nil) and Assigned(Grid.DataSource) then
+      DataSet := Grid.DataSource.DataSet;
+    if not Handled and Assigned(DataSet) and DataSet.Active and
+       not (DataSet.State in dsEditModes) then
+    begin
+      // Server filtering and paging leave only some rows loaded.
+      if (Grid.FilterMode <> vcmClient) or
+         Supports(DataSet, IVittixGlobalPageScroll) then
+        FListIncomplete := True;
+      Field := DataSet.FindField(FColumnInfo.FieldName);
+      if Assigned(Field) then
+      begin
+        TVittixDBGridDiagnostics.Inc(vdcDistinctValueScanCalls);
+        RowsVisited := 0;
+        Bookmark := nil;
+        if not DataSet.IsEmpty then
+          Bookmark := DataSet.GetBookmark;
+        DataSet.DisableControls;
+        try
+          // List the column's other values, not only the ones it keeps now.
+          Ignoring := (Controller <> nil) and
+            Controller.BeginValueScan(FColumnInfo.FieldName);
+          try
+            DataSet.First;
+            while not DataSet.Eof do
+            begin
+              Inc(RowsVisited);
+              if Field.IsNull then
+                HasBlank := True
+              else if Field.DataType in [ftMemo, ftWideMemo, ftFmtMemo] then
+                AddValue(Trim(Field.AsString))
+              else
+                AddValue(Trim(Field.DisplayText));
+              DataSet.Next;
+            end;
+          finally
+            if Ignoring then
+              Controller.EndValueScan;
+          end;
+        finally
+          try
+            if Bookmark <> nil then
+            begin
+              try
+                if DataSet.BookmarkValid(Bookmark) then
+                  DataSet.GotoBookmark(Bookmark);
+              finally
+                DataSet.FreeBookmark(Bookmark);
+              end;
+            end;
+          finally
+            DataSet.EnableControls;
+            TVittixDBGridDiagnostics.Inc(vdcDistinctValueRowsVisited, RowsVisited);
+          end;
+        end;
+      end;
+    end;
+
+    // Values the filter names are listed even when no loaded row has them.
+    MaxValues := 0;
+    for Value in Filtered do
+    begin
+      Listed.AddOrSetValue(AnsiUpperCase(Trim(Value)), 0);
+      AddValue(Trim(Value));
+    end;
+    if FilterBlank then
+      HasBlank := True;
+
+    Values.Sort;
+    if HasBlank then
+      AddEntry('');
+    for Value in Values do
+      AddEntry(Value);
+  finally
+    Listed.Free;
+    Seen.Free;
+    Values.Free;
+  end;
+  RebuildShownList;
+end;
+
+procedure TVittixDBGridFilterPopup.RebuildShownList;
+var
+  I: Integer;
+  Search, Caption: string;
+begin
+  Search := Trim(FSearchEdit.Text);
+  FShownEntries.Clear;
+  FCheckList.Items.BeginUpdate;
+  try
+    FCheckList.Items.Clear;
+    FCheckList.Items.Add(SVittixSelectAllValues);
+    for I := 0 to FEntries.Count - 1 do
+    begin
+      Caption := FEntries[I].Text;
+      if Caption = '' then
+        Caption := SVittixBlankValue;
+      if (Search <> '') and not ContainsText(Caption, Search) then
+        Continue;
+      FShownEntries.Add(I);
+      FCheckList.Items.Add(Caption);
+    end;
+  finally
+    FCheckList.Items.EndUpdate;
+  end;
+  SyncListChecks;
+end;
+
+procedure TVittixDBGridFilterPopup.SyncListChecks;
+var
+  I, Ticked: Integer;
+begin
+  Ticked := 0;
+  for I := 0 to FShownEntries.Count - 1 do
+  begin
+    FCheckList.Checked[I + 1] := FEntries[FShownEntries[I]].Checked;
+    if FEntries[FShownEntries[I]].Checked then
+      Inc(Ticked);
+  end;
+  if Ticked = 0 then
+    FCheckList.State[0] := cbUnchecked
+  else if Ticked = FShownEntries.Count then
+    FCheckList.State[0] := cbChecked
+  else
+    FCheckList.State[0] := cbGrayed;
+end;
+
+function TVittixDBGridFilterPopup.AllShownChecked: Boolean;
+var
+  Index: Integer;
+begin
+  for Index in FShownEntries do
+    if not FEntries[Index].Checked then
+      Exit(False);
+  Result := True;
+end;
+
+procedure TVittixDBGridFilterPopup.SetShownChecked(AChecked: Boolean);
+var
+  Index: Integer;
+  Entry: TVittixFilterListEntry;
+begin
+  for Index in FShownEntries do
+  begin
+    Entry := FEntries[Index];
+    Entry.Checked := AChecked;
+    FEntries[Index] := Entry;
+  end;
+end;
+
+procedure TVittixDBGridFilterPopup.SearchChange(Sender: TObject);
+begin
+  RebuildShownList;
+  UpdateListState;
+end;
+
+procedure TVittixDBGridFilterPopup.CheckListClick(Sender: TObject);
+var
+  Row: Integer;
+  Entry: TVittixFilterListEntry;
+  Target: Boolean;
+begin
+  Row := FCheckList.ItemIndex;
+  if Row = 0 then
+  begin
+    Target := not AllShownChecked;
+    SetShownChecked(Target);
+    // Clearing the whole list starts a selection of values to keep.
+    if Trim(FSearchEdit.Text) = '' then
+      FExclude := Target;
+  end
+  else if (Row > 0) and (Row <= FShownEntries.Count) then
+  begin
+    Entry := FEntries[FShownEntries[Row - 1]];
+    Entry.Checked := FCheckList.Checked[Row];
+    FEntries[FShownEntries[Row - 1]] := Entry;
+  end;
+  SyncListChecks;
+  UpdateListState;
+end;
+
+// The filter text OK would write; False when nothing is selected.
+function TVittixDBGridFilterPopup.TryBuildSelection(out AText: string): Boolean;
+var
+  Kept, Dropped: TList<string>;
+  Searching, HasKeptBlank, HasDroppedBlank: Boolean;
+  I, KeptCount: Integer;
+
+  procedure Take(AIndex: Integer);
+  begin
+    if FEntries[AIndex].Checked then
+    begin
+      Inc(KeptCount);
+      if FEntries[AIndex].Text = '' then
+        HasKeptBlank := True
+      else
+        Kept.Add(FEntries[AIndex].Text);
+    end
+    else if FEntries[AIndex].Text = '' then
+      HasDroppedBlank := True
+    else
+      Dropped.Add(FEntries[AIndex].Text);
+  end;
+
+begin
+  AText := '';
+  Searching := Trim(FSearchEdit.Text) <> '';
+  KeptCount := 0;
+  HasKeptBlank := False;
+  HasDroppedBlank := False;
+  Kept := TList<string>.Create;
+  Dropped := TList<string>.Create;
+  try
+    if Searching then
+      // As in a spreadsheet: keep the ticked values among those found.
+      for I in FShownEntries do
+        Take(I)
+    else
+      for I := 0 to FEntries.Count - 1 do
+        Take(I);
+
+    Result := KeptCount > 0;
+    if not Result then
+      Exit;
+    // Everything ticked means no filter, unless the list may be partial and
+    // the user built it up as values to keep.
+    if (KeptCount = FEntries.Count) and (FExclude or not FListIncomplete) then
+      Exit;
+    if FExclude and not Searching then
+      AText := VittixFilterBuildListText(Dropped.ToArray, HasDroppedBlank, True)
+    else
+      AText := VittixFilterBuildListText(Kept.ToArray, HasKeptBlank, False);
+  finally
+    Kept.Free;
+    Dropped.Free;
+  end;
+end;
+
+function TVittixDBGridFilterPopup.UpdateListState: Boolean;
+var
+  Text, Message: string;
+  I, Ticked: Integer;
+begin
+  Result := TryBuildSelection(Text) and not FListBlocked;
+  Message := '';
+  if FListBlocked then
+    Message := SVittixListBlocked
+  else if Result and (Text <> '') and Assigned(OnValidateFilterInput) then
+    OnValidateFilterInput(Self, FColumnInfo.FieldName, Text, Result, Message);
+
+  FValidationLabel.Caption := Message;
+  FValidationLabel.Visible := Message <> '';
+  FCheckList.Enabled := not FListBlocked;
+  FSearchEdit.Enabled := not FListBlocked;
+  FBtnOK.Enabled := Result;
+
+  Ticked := 0;
+  for I := 0 to FEntries.Count - 1 do
+    if FEntries[I].Checked then
+      Inc(Ticked);
+  FCountLabel.Caption := Format(SVittixSelectedOf, [Ticked, FEntries.Count]);
+  if FListIncomplete then
+    FCountLabel.Caption := FCountLabel.Caption + '  ' + SVittixListIncomplete;
+end;
+
+function TVittixDBGridFilterPopup.ListValueCount: Integer;
+begin
+  Result := FShownEntries.Count;
+end;
+
+function TVittixDBGridFilterPopup.ListValueCaption(AIndex: Integer): string;
+begin
+  Result := FCheckList.Items[AIndex + 1];
+end;
+
+function TVittixDBGridFilterPopup.ListValueChecked(AIndex: Integer): Boolean;
+begin
+  Result := FEntries[FShownEntries[AIndex]].Checked;
+end;
+
+procedure TVittixDBGridFilterPopup.SetListValueChecked(AIndex: Integer;
+  AChecked: Boolean);
+begin
+  FCheckList.Checked[AIndex + 1] := AChecked;
+  FCheckList.ItemIndex := AIndex + 1;
+  CheckListClick(FCheckList);
+end;
+
+procedure TVittixDBGridFilterPopup.SetListSearch(const AText: string);
+begin
+  FSearchEdit.Text := AText;
+  SearchChange(FSearchEdit);
+end;
+
+procedure TVittixDBGridFilterPopup.ToggleSelectAll;
+begin
+  FCheckList.ItemIndex := 0;
+  CheckListClick(FCheckList);
+end;
+
 { --- Saved filter sets menu --- }
 
 // Execute passes the grid as owner; nil for non-Vittix usage. A unit-level
@@ -786,6 +1478,12 @@ begin
     // Reflect the applied first-group conditions in this popup's editors.
     FOriginalText := FColumnInfo.FilterText;
     ApplySavedTextToControls(FOriginalText);
+    RefreshValueList;
+    if FListMode then
+    begin
+      FListLoaded := False;
+      ShowView(True);
+    end;
   end;
 end;
 
@@ -798,7 +1496,7 @@ begin
   if not Assigned(Controller) then Exit;
 
   Name := '';
-  if not InputQuery('Save Current Filters', 'Filter set name:', Name) then
+  if not InputQuery(SVittixSaveFiltersTitle, SVittixFilterSetNamePrompt, Name) then
     Exit;
   if Trim(Name) = '' then
     Exit;
@@ -871,12 +1569,12 @@ begin
   FSavedMenu.Items.Add(Item);
 
   Item := TMenuItem.Create(FSavedMenu);
-  Item.Caption := 'Save current as...';
+  Item.Caption := SVittixSaveCurrentAsMenu;
   Item.OnClick := SaveCurrentAsClick;
   FSavedMenu.Items.Add(Item);
 
   Item := TMenuItem.Create(FSavedMenu);
-  Item.Caption := 'Manage...';
+  Item.Caption := SVittixManage;
   Item.OnClick := ManageClick;
   FSavedMenu.Items.Add(Item);
 end;

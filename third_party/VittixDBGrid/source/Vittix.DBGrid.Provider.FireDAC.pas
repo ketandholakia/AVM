@@ -33,12 +33,14 @@ uses
   System.SysUtils,
   System.Variants,
   Data.DB,
+  Data.FmtBcd,
   FireDAC.Comp.Client,
   FireDAC.Comp.DataSet,
   FireDAC.Stan.Intf,
   Vittix.DBGrid.ColumnInfo,
   Vittix.DBGrid.Filter.Engine,
-  Vittix.DBGrid.Provider;
+  Vittix.DBGrid.Provider,
+  Vittix.DBGrid.Exact.Aggregation;
 
 type
   { Forward declaration: the query-lifetime watcher (see TVittixQueryWatch). }
@@ -64,12 +66,23 @@ type
   /// never takes ownership of the query and observes its destruction
   /// through TVittixQueryWatch, so destroying the query first leaves the
   /// provider inert (no dangling reference) instead of crashing later.</summary>
-  TVittixFireDACProvider = class(TInterfacedObject, IVittixDataProvider)
+  TVittixFireDACProvider = class(TInterfacedObject,
+    IVittixDataProvider, IVittixExactAggregateProvider, IVittixExactFilterProvider,
+    IVittixDataScopeProvider, IVittixScopedAggregateProvider,
+    IVittixBoundDataProvider)
+  private type
+    TWideAggregateResult = record
+      FieldName: string;
+      AggType: TVittixAggregationType;
+      Value: Variant;
+      Count, NullCount: Int64;
+    end;
   private
     FQuery: TFDQuery;
     FQueryWatch: TVittixQueryWatch;
     FOriginalSQL: string;
     FOriginalParams: TArray<TVittixSQLParam>;
+    FOriginalMacros: TArray<TVittixSQLParam>;
     FAppParamsSaved: Boolean;
     FLastWhere: string;
     FLastOrderBy: string;
@@ -82,12 +95,21 @@ type
     FKeyFields: string;
     FKeyValues: Variant;
 
+    function FetchAggregateValues(const ARequests: TArray<TVittixAggRequest>;
+      out AResults: TArray<TWideAggregateResult>): Boolean;
+    function CreateAggregateScope(AScope: TVittixDataScope): TVittixFireDACProvider;
     procedure QueryDestroyed;
+    procedure RequireBrowseState;
     function Dialect: TVittixSQLDialect;
     function DialectName: string;
     function CheckWrappable(const ASQL: string; out AReason: string): Boolean;
     function FieldsInfo: TArray<TVittixSQLFieldInfo>;
+    function NumericDomains: TArray<TVittixSQLNumericDomain>;
     procedure SaveAppParams;
+    procedure RefreshAppContext;
+    procedure CopyCurrentScopeParams(AQuery: TFDQuery);
+    function ScopeSourceMatches(out AReason: string): Boolean;
+    function FilterParamsCollide(const AParams: TVittixSQLParams; out AReason: string): Boolean;
     procedure RestoreAppParams(AQuery: TFDQuery);
     function WrappedSQL(const AWhere, AOrderBy: string): string;
     procedure ApplyWrappedSQL(const AWhere, AOrderBy: string;
@@ -103,8 +125,15 @@ type
     destructor Destroy; override;
 
     { IVittixDataProvider }
+    function IsBoundTo(ADataSet: TDataSet): Boolean;
     function CanHandle(ADataSet: TDataSet): Boolean;
     function ApplyFilter(const AGroups: TVittixFilterConditionGroups;
+      const AGlobalSearch: string;
+      const AFields: TArray<TVittixSQLFieldInfo>): Boolean;
+    function CanApplyExactFilter(const AGroups: TVittixFilterConditionGroups;
+      const AGlobalSearch: string; const AFields: TArray<TVittixSQLFieldInfo>;
+      out AReason: string): Boolean;
+    function ApplyExactFilter(const AGroups: TVittixFilterConditionGroups;
       const AGlobalSearch: string;
       const AFields: TArray<TVittixSQLFieldInfo>): Boolean;
     function ApplySort(const ASortColumns: TArray<TVittixSortColumn>;
@@ -114,6 +143,17 @@ type
     procedure RestoreOriginal;
     function FetchAggregates(const ARequests: TArray<TVittixAggRequest>;
       out AResults: TArray<TVittixAggResult>): Boolean;
+    function FetchExactAggregates(
+      const ARequests: TArray<TVittixAggRequest>;
+      out AResults: TArray<TVittixExactAggResult>): Boolean;
+    function OpenDataScope(ADataSet: TDataSet; AScope: TVittixDataScope;
+      const AContinue: TFunc<Boolean>; out AResult: TDataSet; out AReason: string): Boolean;
+    function CanAggregateScope(ADataSet: TDataSet; AScope: TVittixDataScope;
+      out AReason: string): Boolean;
+    function FetchScopedAggregates(AScope: TVittixDataScope;
+      const ARequests: TArray<TVittixAggRequest>; out AResults: TArray<TVittixAggResult>): Boolean;
+    function FetchScopedExactAggregates(AScope: TVittixDataScope;
+      const ARequests: TArray<TVittixAggRequest>; out AResults: TArray<TVittixExactAggResult>): Boolean;
     function GetLastSQLWhere: string;
     function GetLastSQLOrderBy: string;
     function GetLastFallbackReason: string;
@@ -123,8 +163,10 @@ type
 implementation
 
 uses
+  Vittix.DBGrid.Mutations,
   System.StrUtils,
-  FireDAC.Stan.Param;
+  FireDAC.Stan.Param,
+  Vittix.DBGrid.Diagnostics;
 
 { TVittixQueryWatch }
 
@@ -184,17 +226,17 @@ begin
   // query carrying the wrapper SQL. During teardown this destructor runs
   // while the grid is being destroyed, so the restore must not re-open
   // the query (DisableControls/Open walk data links that may already be
-  // freed) - closing first, detaching from the dying data source and
-  // restoring the SQL text is the guarantee that matters here.
-  if Assigned(FQuery) and (FOriginalSQL <> '') then
+  // freed) - closing first and restoring the SQL text is the guarantee
+  // that matters here. A pending application edit takes precedence: leave
+  // the active SQL/view intact rather than closing and cancelling its buffer.
+  if Assigned(FQuery) and (FOriginalSQL <> '') and
+    not (FQuery.State in dsEditModes) then
   begin
-    // Detach from the data source BEFORE closing: during teardown the
-    // grid behind that data source may already be half-dead, and Close
-    // would notify it.
-    try
-      FQuery.DataSource := nil;
-    except
-    end;
+    // NOTE: FQuery.DataSource is deliberately left alone. On TFDQuery it
+    // is the MASTER-DETAIL parameter source (TFDCustomQuery.DataSource
+    // maps to MasterSource), not the grid's data source - nil-ing it here
+    // severed the application's master-detail link permanently. Closing
+    // the query is already guarded below.
     try
       FQuery.Close;
     except
@@ -207,6 +249,12 @@ begin
   end;
   FreeAndNil(FAggQuery);
   inherited;
+end;
+
+procedure TVittixFireDACProvider.RequireBrowseState;
+begin
+  if Assigned(FQuery) and (FQuery.State in dsEditModes) then
+    raise EInvalidOp.Create('Post or cancel the query edit before changing provider SQL');
 end;
 
 function TVittixFireDACProvider.Dialect: TVittixSQLDialect;
@@ -338,6 +386,89 @@ begin
   end;
 end;
 
+function StripOverGroups(const ASQL: string): string;
+var
+  I, J, K, Depth: Integer;
+begin
+  // Copies the sanitized SQL, dropping every "OVER ( ... )" group with its
+  // balanced parentheses, so an ORDER BY INSIDE a window function does not
+  // look like a top-level ORDER BY to the keyword scan. OVER without
+  // parentheses (a named window reference) is left alone and may still
+  // trip the ORDER BY scan - over-rejective by design, like the subquery
+  // handling.
+  Result := '';
+  I := 1;
+  while I <= Length(ASQL) do
+  begin
+    if (Copy(ASQL, I, 6) = ' OVER ') then
+    begin
+      J := I + 6;
+      while (J <= Length(ASQL)) and (ASQL[J] = ' ') do
+        Inc(J);
+      if (J <= Length(ASQL)) and (ASQL[J] = '(') then
+      begin
+        Depth := 0;
+        K := J;
+        while K <= Length(ASQL) do
+        begin
+          if ASQL[K] = '(' then
+            Inc(Depth)
+          else if ASQL[K] = ')' then
+          begin
+            Dec(Depth);
+            if Depth = 0 then
+              Break;
+          end;
+          Inc(K);
+        end;
+        if (Depth = 0) and (K <= Length(ASQL)) then
+        begin
+          // Replace the whole group with one space (kept single by also
+          // skipping the whitespace after the closing parenthesis).
+          Result := Result + ' ';
+          I := K + 1;
+          while (I <= Length(ASQL)) and (ASQL[I] = ' ') do
+            Inc(I);
+          Continue;
+        end;
+      end;
+    end;
+    Result := Result + ASQL[I];
+    Inc(I);
+  end;
+end;
+
+function PortableScopeFields(Query: TFDQuery; out Reason: string): Boolean;
+var I: Integer; Field: TField; K: TClass;
+begin
+  Result := False;
+  for I := 0 to Query.FieldCount - 1 do
+  begin
+    Field := Query.Fields[I]; K := Field.ClassType;
+    if (Field.FieldKind <> fkData) or
+      ((K.QualifiedClassName <> 'Data.DB.' + K.ClassName) and
+       not IsTrustedStoredNumericField(Field)) then
+    begin
+      Reason := 'Independent SQL scopes require stored native field accessors';
+      Exit;
+    end;
+  end;
+  Reason := ''; Result := True;
+end;
+
+function IsReadScopeSQL(const SQL: string; out Reason: string): Boolean;
+var UpperSQL: string;
+begin
+  UpperSQL := ' ' + UpperCase(Trim(SanitizeSQLForKeywordScan(SQL))) + ' ';
+  while UpperSQL.Contains('  ') do UpperSQL := UpperSQL.Replace('  ', ' ');
+  Result := UpperSQL.StartsWith(' SELECT ') and not UpperSQL.Contains(';') and
+    not UpperSQL.Contains(' INTO ') and not UpperSQL.Contains(' INSERT ') and
+    not UpperSQL.Contains(' UPDATE ') and not UpperSQL.Contains(' DELETE ') and
+    not UpperSQL.Contains(' MERGE ');
+  if Result then Reason := ''
+  else Reason := 'Full SQL scopes require a single read-only SELECT';
+end;
+
 function TVittixFireDACProvider.CheckWrappable(const ASQL: string;
   out AReason: string): Boolean;
 var
@@ -362,9 +493,27 @@ begin
   while UpperSQL.Contains('  ') do
     UpperSQL := UpperSQL.Replace('  ', ' ');
 
+  // Window-function ORDER BYs are legal inside the wrapper; a real
+  // top-level ORDER BY is not. Strip the OVER ( ... ) groups first so
+  // ROW_NUMBER() OVER (ORDER BY id) no longer trips the ORDER BY scan.
+  UpperSQL := StripOverGroups(UpperSQL);
+
   if UpperSQL.Contains(' UNION ') then
   begin
     AReason := 'the query contains UNION';
+    Exit;
+  end;
+
+  // A SQL Server CTE must stay the first statement of the batch; the
+  // derived-table wrapper would turn "WITH x AS (...) SELECT ..." into
+  // invalid SQL, so those queries fall back to the client engine. (Other
+  // dialects accept a WITH inside a subquery, and a WITH on a table hint
+  // like WITH (NOLOCK) is legal inside the wrapper, so the check is
+  // dialect- and position-specific on purpose.)
+  if (Dialect = sdSQLServer) and UpperSQL.StartsWith(' WITH ', True) then
+  begin
+    AReason := 'the query is a CTE (WITH), which SQL Server cannot wrap in a ' +
+      'derived table';
     Exit;
   end;
 
@@ -395,9 +544,14 @@ begin
   Result := True;
 end;
 
+function TVittixFireDACProvider.IsBoundTo(ADataSet: TDataSet): Boolean;
+begin
+  Result := Assigned(FQuery) and (ADataSet = FQuery);
+end;
+
 function TVittixFireDACProvider.CanHandle(ADataSet: TDataSet): Boolean;
 var
-  Reason: string;
+  Reason, SQL: string;
 begin
   Result := False;
   FLastFallbackReason := '';
@@ -406,7 +560,11 @@ begin
     FLastFallbackReason := 'the provider is not bound to this dataset';
     Exit;
   end;
-  Result := CheckWrappable(FQuery.SQL.Text, Reason);
+  // While a server sort or filter is live, FQuery holds this provider's own
+  // wrapper (ORDER BY included); what gets wrapped again is the original.
+  SQL := FOriginalSQL;
+  if SQL = '' then SQL := FQuery.SQL.Text;
+  Result := CheckWrappable(SQL, Reason);
   if not Result then
     FLastFallbackReason := Reason;
 end;
@@ -426,13 +584,40 @@ begin
   end;
 end;
 
+function TVittixFireDACProvider.NumericDomains: TArray<TVittixSQLNumericDomain>;
+var
+  I, Index: Integer;
+  Field: TField;
+begin
+  SetLength(Result, 0);
+  if not Assigned(FQuery) then Exit;
+  for I := 0 to FQuery.Fields.Count - 1 do
+  begin
+    Field := FQuery.Fields[I];
+    if not (Field.DataType in [ftBCD, ftFMTBcd]) or
+       not IsTrustedStoredNumericField(Field) then Continue;
+    Index := Length(Result);
+    SetLength(Result, Index + 1);
+    Result[Index].FieldName := Field.FieldName;
+    Result[Index].Scale := Field.Size;
+    if Field is TFMTBCDField then
+      Result[Index].Precision := TFMTBCDField(Field).Precision
+    else if Field is TBCDField then
+      Result[Index].Precision := TBCDField(Field).Precision;
+  end;
+end;
+
 procedure TVittixFireDACProvider.SaveAppParams;
 var
   I: Integer;
 begin
   // FireDAC re-derives the Params collection from the SQL text; the
-  // application's own parameter values must survive the wrap.
+  // application's own parameter values must survive the wrap. The same
+  // holds for the Macros collection (!macro references are re-parsed from
+  // the new SQL text and the application's macro VALUES are lost), so both
+  // are snapshotted here and restored by name after every SQL rewrite.
   SetLength(FOriginalParams, 0);
+  SetLength(FOriginalMacros, 0);
   if not Assigned(FQuery) then
     Exit;
   for I := 0 to FQuery.Params.Count - 1 do
@@ -442,23 +627,100 @@ begin
     FOriginalParams[High(FOriginalParams)].Value := FQuery.Params[I].Value;
     FOriginalParams[High(FOriginalParams)].DataType := FQuery.Params[I].DataType;
   end;
+  for I := 0 to FQuery.Macros.Count - 1 do
+  begin
+    SetLength(FOriginalMacros, Length(FOriginalMacros) + 1);
+    FOriginalMacros[High(FOriginalMacros)].Name := FQuery.Macros[I].Name;
+    FOriginalMacros[High(FOriginalMacros)].Value := FQuery.Macros[I].Value;
+    // The macro DataType re-derives from the SQL text; only the value
+    // needs to survive.
+    FOriginalMacros[High(FOriginalMacros)].DataType := ftUnknown;
+  end;
   FAppParamsSaved := True;
+end;
+
+procedure TVittixFireDACProvider.RefreshAppContext;
+var I: Integer; P: TFDParam; M: TFDMacro;
+begin
+  if (FQuery = nil) or not FAppParamsSaved then Exit;
+  for I := 0 to High(FOriginalParams) do
+  begin
+    P := FQuery.Params.FindParam(FOriginalParams[I].Name);
+    if P = nil then Continue;
+    FOriginalParams[I].Value := P.Value;
+    FOriginalParams[I].DataType := P.DataType;
+  end;
+  for I := 0 to High(FOriginalMacros) do
+  begin
+    M := FQuery.Macros.FindMacro(FOriginalMacros[I].Name);
+    if M <> nil then FOriginalMacros[I].Value := M.Value;
+  end;
+end;
+
+procedure TVittixFireDACProvider.CopyCurrentScopeParams(AQuery: TFDQuery);
+var I: Integer; P: TFDParam; M: TFDMacro;
+begin
+  for I := 0 to AQuery.Params.Count - 1 do
+  begin
+    P := FQuery.Params.FindParam(AQuery.Params[I].Name);
+    if P = nil then raise EVittixDataScopeError.Create('An application scope parameter is missing');
+    AQuery.Params[I].Assign(P);
+  end;
+  for I := 0 to AQuery.Macros.Count - 1 do
+  begin
+    M := FQuery.Macros.FindMacro(AQuery.Macros[I].Name);
+    if M = nil then raise EVittixDataScopeError.Create('An application scope macro is missing');
+    AQuery.Macros[I].Assign(M);
+  end;
+end;
+
+function TVittixFireDACProvider.ScopeSourceMatches(out AReason: string): Boolean;
+var Expected: string;
+begin
+  Result := False; AReason := '';
+  if FQuery = nil then begin AReason := 'The scope query was destroyed'; Exit end;
+  if FOriginalSQL = '' then Exit(True);
+  Expected := FOriginalSQL;
+  if FFilterActive or FSortActive then Expected := WrappedSQL(FLastWhere, FLastOrderBy);
+  Result := Trim(FQuery.SQL.Text) = Trim(Expected);
+  if not Result then AReason := 'Application SQL changed; reset the provider before replacing its base query';
+end;
+
+function TVittixFireDACProvider.FilterParamsCollide(const AParams: TVittixSQLParams;
+  out AReason: string): Boolean;
+var I, J: Integer;
+begin
+  AReason := ''; Result := False;
+  for I := 0 to High(AParams) do
+    if FAppParamsSaved then
+    begin
+      for J := 0 to High(FOriginalParams) do
+        if SameText(AParams[I].Name, FOriginalParams[J].Name) then
+        begin
+          AReason := 'A generated filter parameter collides with an application parameter';
+          Exit(True);
+        end;
+    end
+    else if FQuery.Params.FindParam(AParams[I].Name) <> nil then
+    begin
+      AReason := 'A generated filter parameter collides with an application parameter';
+      Exit(True);
+    end;
 end;
 
 procedure TVittixFireDACProvider.RestoreAppParams(AQuery: TFDQuery);
 var
-  I, J: Integer;
+  I: Integer;
+  Macro: TFDMacro;
 begin
-  // The wrapped SQL keeps the base query's :params by name; re-assign the
-  // saved values to the matching (re-parsed) entries.
-  for I := 0 to AQuery.Params.Count - 1 do
-    for J := 0 to High(FOriginalParams) do
-      if SameText(AQuery.Params[I].Name, FOriginalParams[J].Name) then
-      begin
-        AQuery.Params[I].Value := FOriginalParams[J].Value;
-        AQuery.Params[I].DataType := FOriginalParams[J].DataType;
-        Break;
-      end;
+  BindParams(AQuery, FOriginalParams);
+  // ... and the saved macro values to the re-parsed !macro references.
+  for I := 0 to High(FOriginalMacros) do
+  begin
+    Macro := AQuery.Macros.FindMacro(FOriginalMacros[I].Name);
+    if Macro <> nil then
+      Macro.Value := FOriginalMacros[I].Value;
+  end;
 end;
 
 function TVittixFireDACProvider.WrappedSQL(const AWhere,
@@ -472,34 +734,59 @@ begin
     Result := Result + sLineBreak + 'ORDER BY ' + AOrderBy;
 end;
 
+function UnstableLocateFieldType(AType: TFieldType): Boolean;
+begin
+  // Field types whose variant Locate comparison is unreliable: BLOB/memo
+  // values do not match through Locate, and float/datetime values can
+  // drift through variant conversions between save and restore.
+  Result := AType in [ftBlob, ftOraBlob, ftOraClob, ftMemo, ftWideMemo,
+    ftFmtMemo, ftGraphic, ftFloat, ftSingle, ftExtended, ftDate, ftTime,
+    ftDateTime, ftTimeStamp];
+end;
+
 procedure TVittixFireDACProvider.SaveCurrentRecordKey;
 var
   I, MaxFields: Integer;
   Values: TArray<Variant>;
   Names: string;
+
+  procedure Collect(AField: TField);
+  begin
+    // A NULL inside a Locate key does not match reliably.
+    if AField.IsNull then
+      Exit;
+    SetLength(Values, Length(Values) + 1);
+    Values[High(Values)] := AField.Value;
+    if Names <> '' then
+      Names := Names + ';';
+    Names := Names + AField.FieldName;
+  end;
+
 begin
-  // Best-effort record preservation: remember the first few NON-NULL
-  // field values of the current row and Locate them after the re-query
-  // (a NULL inside a Locate key does not match reliably).
+  // Best-effort record preservation: remember a few NON-NULL field values
+  // of the current row and Locate them after the re-query. Primary-key
+  // fields (pfInKey) are preferred because locating on them is exact even
+  // when non-key columns repeat; otherwise the first few fields are used,
+  // skipping the types listed in UnstableLocateFieldType.
   FKeyFields := '';
   FKeyValues := Null;
   if not Assigned(FQuery) or not FQuery.Active or FQuery.IsEmpty then
     Exit;
 
-  MaxFields := FQuery.Fields.Count;
-  if MaxFields > 6 then
-    MaxFields := 6;
-  SetLength(Values, 0);
-  for I := 0 to MaxFields - 1 do
+  for I := 0 to FQuery.Fields.Count - 1 do
+    if pfInKey in FQuery.Fields[I].ProviderFlags then
+      Collect(FQuery.Fields[I]);
+
+  if Names = '' then
   begin
-    if FQuery.Fields[I].IsNull then
-      Continue;
-    SetLength(Values, Length(Values) + 1);
-    Values[High(Values)] := FQuery.Fields[I].Value;
-    if Names <> '' then
-      Names := Names + ';';
-    Names := Names + FQuery.Fields[I].FieldName;
+    MaxFields := FQuery.Fields.Count;
+    if MaxFields > 6 then
+      MaxFields := 6;
+    for I := 0 to MaxFields - 1 do
+      if not UnstableLocateFieldType(FQuery.Fields[I].DataType) then
+        Collect(FQuery.Fields[I]);
   end;
+
   if Names = '' then
     Exit;
   FKeyFields := Names;
@@ -526,6 +813,8 @@ procedure TVittixFireDACProvider.BindParams(AQuery: TFDQuery;
 var
   I: Integer;
   P: TFDParam;
+  Native: TBcd;
+  Precision, Scale: Integer;
 begin
   // The single binding path for every provider query (main fetch and
   // aggregates alike): re-parsed :Name placeholders get the filter
@@ -535,8 +824,27 @@ begin
     P := AQuery.Params.FindParam(AParams[I].Name);
     if P <> nil then
     begin
-      P.DataType := AParams[I].DataType;
-      P.Value := AParams[I].Value;
+      // SQL rewrites can reuse a parameter name with a different numeric
+      // type. Do not retain decimal scale when the next request is integral.
+      P.Clear;
+      P.DataType := ftUnknown;
+      P.Precision := 0;
+      P.NumericScale := 0;
+      if AParams[I].DataType = ftFMTBcd then
+      begin
+        Native := VarToBcd(AParams[I].Value);
+        if not TryValidateExactBcd(Native, Precision, Scale) then
+          raise EVittixProviderError.Create('Invalid native numeric SQL parameter');
+        P.DataType := ftFMTBcd;
+        P.Precision := Precision;
+        P.NumericScale := Scale;
+        P.AsFMTBCD := Native;
+      end
+      else
+      begin
+        P.DataType := AParams[I].DataType;
+        P.Value := AParams[I].Value;
+      end;
     end;
   end;
 end;
@@ -544,14 +852,17 @@ end;
 procedure TVittixFireDACProvider.ApplySQL(const ANewSQL: string;
   const AParams: TVittixSQLParams; AOwnParams: Boolean);
 var
-  WasOpen: Boolean;
+  DiagScope: TVittixDiagScope;
 begin
-  WasOpen := FQuery.Active;
+  RequireBrowseState;
+  // Opening the (replaced) SQL is the point of the operation whether or
+  // not the application had the query open before it.
+  TVittixDBGridDiagnostics.Inc(vdcProviderQueryCalls);
+  DiagScope := TVittixDiagScope.Start(vdtProviderElapsed);
   FQuery.DisableControls;
   try
     FQuery.Close;
-    if not FAppParamsSaved then
-      SaveAppParams;
+    if not FAppParamsSaved then SaveAppParams else RefreshAppContext;
     FQuery.SQL.Text := ANewSQL;
     RestoreAppParams(FQuery);
     if AOwnParams then
@@ -559,9 +870,8 @@ begin
     FQuery.Open;
   finally
     FQuery.EnableControls;
+    DiagScope.Stop;
   end;
-  if not WasOpen then
-    ; // the app had it closed; opening it is the point of the operation
 end;
 
 procedure TVittixFireDACProvider.ApplyWrappedSQL(const AWhere,
@@ -596,26 +906,37 @@ begin
 end;
 
 procedure TVittixFireDACProvider.ReopenOriginal;
+var
+  DiagScope: TVittixDiagScope;
 begin
+  if Assigned(FQuery) and (FQuery.State in dsEditModes) then Exit;
   if not Assigned(FQuery) then
     Exit;
+  TVittixDBGridDiagnostics.Inc(vdcProviderQueryCalls);
+  DiagScope := TVittixDiagScope.Start(vdtProviderElapsed);
   try
-    FQuery.DisableControls;
     try
-      FQuery.Close;
-      FQuery.SQL.Text := FOriginalSQL;
-      RestoreAppParams(FQuery);
-      FQuery.Open;
-    finally
-      FQuery.EnableControls;
+      FQuery.DisableControls;
+      try
+        FQuery.Close;
+        RefreshAppContext;
+        FQuery.SQL.Text := FOriginalSQL;
+        RestoreAppParams(FQuery);
+        FQuery.Open;
+      finally
+        FQuery.EnableControls;
+      end;
+    except
+      // Best effort only; the original error matters more.
     end;
-  except
-    // Best effort only; the original error matters more.
+  finally
+    DiagScope.Stop;
   end;
 end;
 
 procedure TVittixFireDACProvider.RestoreOriginal;
 begin
+  RequireBrowseState;
   if not Assigned(FQuery) or (FOriginalSQL = '') then
   begin
     FFilterActive := False;
@@ -633,6 +954,107 @@ begin
   FLastOrderBy := '';
 end;
 
+function TVittixFireDACProvider.CanApplyExactFilter(
+  const AGroups: TVittixFilterConditionGroups; const AGlobalSearch: string;
+  const AFields: TArray<TVittixSQLFieldInfo>; out AReason: string): Boolean;
+var
+  G, C, I, OperatorIndex: Integer;
+  Field: TField;
+  Mode: TVittixFilterMatchMode;
+  Needle, Where: string;
+  Params: TVittixSQLParams;
+  Truncated, Found: Boolean;
+begin
+  Result := False;
+  AReason := '';
+  if not CanHandle(FQuery) then
+  begin
+    AReason := FLastFallbackReason;
+    Exit;
+  end;
+  if not FQuery.Active then
+  begin
+    AReason := 'exact server filtering requires active source fields';
+    Exit;
+  end;
+  // Admission is deliberately bounded to native numeric relations and NULL.
+  // Display text/global search require a separate backend collation contract.
+  if AGlobalSearch <> '' then
+  begin
+    AReason := 'exact server global search has no verified display/collation contract';
+    Exit;
+  end;
+  for G := 0 to High(AGroups) do
+    for C := 0 to High(AGroups[G]) do
+    begin
+      if Trim(AGroups[G][C].FilterText) = '' then Continue;
+      Field := FQuery.FindField(AGroups[G][C].FieldName);
+      if (Field = nil) or (Field.FieldKind <> fkData) then
+      begin
+        AReason := 'exact server filtering requires a stored source field';
+        Exit;
+      end;
+      Found := False;
+      for I := 0 to High(AFields) do
+        if SameText(AFields[I].Name, Field.FieldName) then
+        begin
+          // BuildWhere resolves the first matching metadata entry too.
+          Found := AFields[I].DataType = Field.DataType;
+          Break;
+        end;
+      if not Found then
+      begin
+        AReason := 'exact server field metadata differs from the source';
+        Exit;
+      end;
+      Mode := vfmContains;
+      if VittixFilterTryParseOperatorText(AGroups[G][C].FilterText,
+        OperatorIndex, Needle) then
+        Mode := VittixFilterOperatorDefinition(OperatorIndex).Mode;
+      if not (Mode in [vfmIsNull, vfmIsNotNull]) then
+      begin
+        if not (Mode in [vfmGreaterThan, vfmGreaterOrEqual, vfmLessThan,
+          vfmLessOrEqual, vfmBetween, vfmNotBetween]) or
+          not IsTrustedStoredNumericField(Field) or
+          not (Field.DataType in [ftShortint, ftByte, ftSmallint, ftWord,
+            ftInteger, ftLongWord, ftLargeint, ftAutoInc, ftBCD, ftFMTBcd]) then
+        begin
+          AReason := 'exact server admission supports native integer/BCD relations and stored NULL tests';
+          Exit;
+        end;
+      end
+      else if not IsTrustedStoredNumericField(Field) then
+      begin
+        AReason := 'exact server NULL tests require a trusted stored native source';
+        Exit;
+      end;
+    end;
+  Result := TVittixSQLBuilder.BuildWhere(Dialect, AFields, NumericDomains,
+    AGroups, '', Where, Params, AReason, Truncated);
+  if Result then Result := not FilterParamsCollide(Params, AReason);
+end;
+
+function TVittixFireDACProvider.ApplyExactFilter(
+  const AGroups: TVittixFilterConditionGroups; const AGlobalSearch: string;
+  const AFields: TArray<TVittixSQLFieldInfo>): Boolean;
+var
+  Reason: string;
+begin
+  Result := False;
+  if not CanApplyExactFilter(AGroups, AGlobalSearch, AFields, Reason) then
+  begin
+    FLastFallbackReason := Reason;
+    Exit;
+  end;
+  if FQuery.Filtered and ((Trim(FQuery.Filter) <> '') or
+    Assigned(FQuery.OnFilterRecord)) then
+  begin
+    FLastFallbackReason := 'an application dataset filter requires client evaluation';
+    Exit;
+  end;
+  Result := ApplyFilter(AGroups, AGlobalSearch, AFields);
+end;
+
 function TVittixFireDACProvider.ApplyFilter(
   const AGroups: TVittixFilterConditionGroups; const AGlobalSearch: string;
   const AFields: TArray<TVittixSQLFieldInfo>): Boolean;
@@ -640,7 +1062,9 @@ var
   Where, Reason: string;
   Params: TVittixSQLParams;
   EffectiveWhere: string;
+  SearchTruncated: Boolean;
 begin
+  RequireBrowseState;
   Result := False;
   FLastFallbackReason := '';
   if not Assigned(FQuery) then
@@ -660,25 +1084,36 @@ begin
     FOriginalSQL := FQuery.SQL.Text;
   end;
 
-  if Length(AGroups) = 0 then
+  if (Length(AGroups) = 0) and (AGlobalSearch = '') then
   begin
     // Nothing to filter server-side: drop the WHERE (the sort stays).
     ClearFilter;
     Exit(True);
   end;
 
-  if not TVittixSQLBuilder.BuildWhere(Dialect, AFields, AGroups,
-    AGlobalSearch, Where, Params, Reason) then
+  if not TVittixSQLBuilder.BuildWhere(Dialect, AFields, NumericDomains, AGroups,
+    AGlobalSearch, Where, Params, Reason, SearchTruncated) then
   begin
     FLastFallbackReason := Reason;
     Exit(False);
   end;
 
+  if FilterParamsCollide(Params, Reason) then
+  begin FLastFallbackReason := Reason; Exit(False) end;
   EffectiveWhere := Where;
-  FLastWhere := Where;
   ApplyWrappedSQL(EffectiveWhere, FLastOrderBy, Params);
+  // Assigned only after the re-query succeeded: a failing ApplyWrappedSQL
+  // rolls the SQL back, and keeping the failing clause here would re-wrap
+  // the next sort/clear/apply with it.
+  FLastWhere := Where;
   FFilterActive := True;
   FLastFilterParams := Params;
+  // The apply itself succeeded, but a global search capped at
+  // GLOBAL_SEARCH_MAX_COLUMNS silently dropped columns; surface that
+  // through the fallback reason instead of hiding it.
+  if SearchTruncated then
+    FLastFallbackReason := Format('global search covered only the first %d ' +
+      'searchable text columns', [TVittixSQLBuilder.GLOBAL_SEARCH_MAX_COLUMNS]);
   Result := True;
 end;
 
@@ -688,6 +1123,7 @@ function TVittixFireDACProvider.ApplySort(
 var
   OrderBy, Reason: string;
 begin
+  RequireBrowseState;
   Result := False;
   FLastFallbackReason := '';
   if not Assigned(FQuery) then
@@ -719,18 +1155,18 @@ begin
     Exit(False);
   end;
 
-  FLastOrderBy := OrderBy;
   // A WHERE captured earlier stays part of the wrap; re-apply it with the
   // parameter values the filter application last used.
   ApplyWrappedSQL(FLastWhere, OrderBy, FLastFilterParams);
+  // Assigned only after the re-query succeeded (see ApplyFilter).
+  FLastOrderBy := OrderBy;
   FSortActive := True;
   Result := True;
 end;
 
 procedure TVittixFireDACProvider.ClearFilter;
-var
-  Where, Reason: string;
 begin
+  RequireBrowseState;
   if not Assigned(FQuery) then
     Exit;
   FLastFallbackReason := '';
@@ -738,7 +1174,6 @@ begin
     Exit;
 
   // Re-wrap without the WHERE (the ORDER BY survives).
-  Where := '';
   FLastWhere := '';
   if FOriginalSQL = '' then
     Exit;
@@ -755,13 +1190,11 @@ begin
     FAppParamsSaved := False;
   end;
   FFilterActive := False;
-  // silence unused hint
-  Reason := Where;
-  if Reason = '' then ;
 end;
 
 procedure TVittixFireDACProvider.ClearSort;
 begin
+  RequireBrowseState;
   if not Assigned(FQuery) then
     Exit;
   FLastFallbackReason := '';
@@ -779,22 +1212,28 @@ begin
   end;
 end;
 
-function TVittixFireDACProvider.FetchAggregates(
+function TVittixFireDACProvider.FetchAggregateValues(
   const ARequests: TArray<TVittixAggRequest>;
-  out AResults: TArray<TVittixAggResult>): Boolean;
+  out AResults: TArray<TWideAggregateResult>): Boolean;
 var
   I: Integer;
   Selects: TStringList;
   SQL: TStringBuilder;
   FieldName, Col: string;
-  RowsField, NullCol: TField;
+  RowsField, NullCol, SourceField: TField;
+  Rows, NonNull: Int64;
+  Completed: TArray<TWideAggregateResult>;
   Dialect: TVittixSQLDialect;
+  DiagScope: TVittixDiagScope;
 begin
   Result := False;
   SetLength(AResults, 0);
   if (not Assigned(FQuery)) or (FOriginalSQL = '') then
     Exit;
 
+  RefreshAppContext;
+  TVittixDBGridDiagnostics.Inc(vdcProviderAggregateCalls);
+  DiagScope := TVittixDiagScope.Start(vdtProviderElapsed);
   Dialect := Self.Dialect;
   Selects := TStringList.Create;
   SQL := TStringBuilder.Create('SELECT COUNT(*) AS AGG_ROWS');
@@ -803,10 +1242,30 @@ begin
     begin
       FieldName := ARequests[I].FieldName;
       Col := TVittixSQLBuilder.QuoteIdentifier(Dialect, FieldName);
-      case ARequests[I].AggType of
+      SourceField := FQuery.FindField(FieldName);
+      if Assigned(SourceField) and
+         (((ARequests[I].AggType in [vatSum, vatAvg]) and
+           not (SourceField.DataType in [ftShortint, ftByte, ftSmallint, ftWord,
+             ftInteger, ftLongWord, ftLargeint, ftAutoInc, ftCurrency, ftBCD,
+             ftFMTBcd, ftFloat, ftSingle, ftExtended])) or
+          ((ARequests[I].AggType in [vatMin, vatMax]) and
+           not (SourceField.DataType in [ftShortint, ftByte, ftSmallint, ftWord,
+             ftInteger, ftLongWord, ftLargeint, ftAutoInc, ftCurrency, ftBCD,
+             ftFMTBcd, ftFloat, ftSingle, ftExtended, ftDate, ftTime, ftDateTime,
+             ftTimeStamp, ftString, ftWideString, ftMemo, ftWideMemo,
+             ftFixedChar, ftFixedWideChar]))) then
+        Selects.Add(Format('NULL AS AGG_%d', [I]))
+      else case ARequests[I].AggType of
         vatCount: Selects.Add('0'); // value handled by AGG_ROWS
         vatSum:   Selects.Add(Format('SUM(%s) AS AGG_%d', [Col, I]));
-        vatAvg:   Selects.Add(Format('AVG(%s) AS AGG_%d', [Col, I]));
+        vatAvg:
+          // SQL Server truncates AVG of an integer column to an integer;
+          // the client engine averages in floating point, so cast the
+          // argument to keep the server AVG on the same scale.
+          if Dialect = sdSQLServer then
+            Selects.Add(Format('AVG(CAST(%s AS FLOAT)) AS AGG_%d', [Col, I]))
+          else
+            Selects.Add(Format('AVG(%s) AS AGG_%d', [Col, I]));
         vatMin:   Selects.Add(Format('MIN(%s) AS AGG_%d', [Col, I]));
         vatMax:   Selects.Add(Format('MAX(%s) AS AGG_%d', [Col, I]));
       else
@@ -830,6 +1289,7 @@ begin
     if FAggQuery = nil then
       FAggQuery := TFDQuery.Create(nil);
     FAggQuery.Connection := FQuery.Connection;
+    FAggQuery.Transaction := FQuery.Transaction;
     FAggQuery.SQL.Text := SQL.ToString;
     // The application's own :params survive the wrap by name ...
     RestoreAppParams(FAggQuery);
@@ -841,32 +1301,344 @@ begin
     FAggQuery.Open;
 
     RowsField := FAggQuery.FindField('AGG_ROWS');
-    SetLength(AResults, Length(ARequests));
+    if RowsField = nil then
+      raise EVittixProviderError.Create('Missing aggregate row count');
+    Rows := VittixVariantToNativeInt64(RowsField.Value);
+    if Rows < 0 then raise EVittixProviderError.Create('Negative aggregate row count');
+    SetLength(Completed, Length(ARequests));
     for I := 0 to High(ARequests) do
     begin
-      AResults[I].FieldName := ARequests[I].FieldName;
-      AResults[I].AggType := ARequests[I].AggType;
+      Completed[I].FieldName := ARequests[I].FieldName;
+      Completed[I].AggType := ARequests[I].AggType;
       if FAggQuery.FindField('AGG_' + IntToStr(I)) <> nil then
-        AResults[I].Value := FAggQuery.FieldByName('AGG_' + IntToStr(I)).Value
+        Completed[I].Value := FAggQuery.FieldByName('AGG_' + IntToStr(I)).Value
       else
-        AResults[I].Value := Null;
-      if RowsField <> nil then
-        AResults[I].Count := RowsField.AsInteger;
+        Completed[I].Value := Null;
+      Completed[I].Count := Rows;
       NullCol := FAggQuery.FindField('AGG_' + IntToStr(I) + '_C');
-      if (RowsField <> nil) and Assigned(NullCol) then
-        AResults[I].NullCount := AResults[I].Count - NullCol.AsInteger
-      else
-        AResults[I].NullCount := 0;
+      if NullCol = nil then raise EVittixProviderError.Create('Missing aggregate non-null count');
+      NonNull := VittixVariantToNativeInt64(NullCol.Value);
+      if (NonNull < 0) or (NonNull > Rows) then
+        raise EVittixProviderError.Create('Invalid aggregate non-null count');
+      Completed[I].NullCount := Rows - NonNull;
     end;
-    Result := True;
   finally
-    if FAggQuery <> nil then
-    begin
-      FAggQuery.Close;
-      FAggQuery.SQL.Text := '';
+    try
+      if FAggQuery <> nil then
+      begin
+        try
+          FAggQuery.Close;
+        finally
+          FAggQuery.SQL.Text := '';
+        end;
+      end;
+    finally
+      SQL.Free;
+      Selects.Free;
+      DiagScope.Stop;
     end;
-    SQL.Free;
-    Selects.Free;
+  end;
+  AResults := Completed;
+  Result := True;
+end;
+
+function TVittixFireDACProvider.FetchAggregates(
+  const ARequests: TArray<TVittixAggRequest>;
+  out AResults: TArray<TVittixAggResult>): Boolean;
+var
+  Raw: TArray<TWideAggregateResult>;
+  Completed: TArray<TVittixAggResult>;
+  I: Integer;
+begin
+  AResults := nil;
+  Result := False;
+  if not FetchAggregateValues(ARequests, Raw) then Exit;
+  SetLength(Completed, Length(Raw));
+  for I := 0 to High(Raw) do
+  begin
+    if (Raw[I].Count > High(Integer)) or (Raw[I].NullCount > High(Integer)) then
+      raise EIntOverflow.Create('Provider count exceeds legacy Integer capacity');
+    Completed[I].FieldName := Raw[I].FieldName;
+    Completed[I].AggType := Raw[I].AggType;
+    Completed[I].Value := Raw[I].Value;
+    Completed[I].Count := Integer(Raw[I].Count);
+    Completed[I].NullCount := Integer(Raw[I].NullCount);
+  end;
+  AResults := Completed;
+  Result := True;
+end;
+
+function TVittixFireDACProvider.FetchExactAggregates(
+  const ARequests: TArray<TVittixAggRequest>;
+  out AResults: TArray<TVittixExactAggResult>): Boolean;
+var
+  I: Integer;
+  ExactRequests: TArray<TVittixAggRequest>;
+  LegacyResults: TArray<TWideAggregateResult>;
+  Completed: TArray<TVittixExactAggResult>;
+  Acc: TVittixExactAccumulator;
+  SourceField: TField;
+  BcdValue: TBcd;
+  Count: Int64;
+  Operation: Integer;
+begin
+  Result := False;
+  SetLength(AResults, 0);
+  if (not Assigned(FQuery)) or (FOriginalSQL = '') then Exit;
+
+  SetLength(ExactRequests, Length(ARequests));
+  for I := 0 to High(ARequests) do
+  begin
+    ExactRequests[I] := ARequests[I];
+    if ExactRequests[I].AggType = vatAvg then
+      ExactRequests[I].AggType := vatSum;
+  end;
+
+  if not FetchAggregateValues(ExactRequests, LegacyResults) then Exit;
+
+  SetLength(Completed, Length(ARequests));
+  for I := 0 to High(ARequests) do
+  begin
+    Completed[I].FieldName := ARequests[I].FieldName;
+    Completed[I].AggType := ARequests[I].AggType;
+    Acc.Clear;
+
+    if I > High(LegacyResults) then
+    begin
+      Completed[I].Result.Status := veasUnsupported;
+      Completed[I].Result.Kind := veakNone;
+      Completed[I].Result.Value := Null;
+      Continue;
+    end;
+
+    Count := LegacyResults[I].Count - LegacyResults[I].NullCount;
+    if (Count <= 0) and (ARequests[I].AggType = vatCount) then
+    begin
+      Completed[I].Result.Status := veasEmpty;
+      Completed[I].Result.Kind := veakNone;
+      Completed[I].Result.Value := Null;
+      Completed[I].Result.NonNullCount := 0;
+      Completed[I].Result.NullCount := LegacyResults[I].NullCount;
+      Continue;
+    end;
+    if ARequests[I].AggType = vatCount then
+    begin
+      Completed[I].Result.Status := veasValid;
+      Completed[I].Result.Kind := veakInt64;
+      Completed[I].Result.Value := Count;
+      Completed[I].Result.NonNullCount := Count;
+      Completed[I].Result.NullCount := LegacyResults[I].NullCount;
+      Completed[I].Result.Precision := 20;
+      Completed[I].Result.Scale := 0;
+      Continue;
+    end;
+    SourceField := FQuery.FindField(ARequests[I].FieldName);
+    if not IsTrustedStoredNumericField(SourceField) then
+    begin
+      Acc.MarkUnsupported;
+      Acc.SetCounts(Count, LegacyResults[I].NullCount);
+      Completed[I].Result := Acc.Finish(2, -1);
+      Continue;
+    end;
+    if Count <= 0 then
+    begin
+      Completed[I].Result.Status := veasEmpty;
+      Completed[I].Result.Kind := veakNone;
+      Completed[I].Result.Value := Null;
+      Completed[I].Result.NonNullCount := 0;
+      Completed[I].Result.NullCount := LegacyResults[I].NullCount;
+      Continue;
+    end;
+
+    if VarIsNull(LegacyResults[I].Value) then
+    begin
+      Completed[I].Result.Status := veasEmpty;
+      Completed[I].Result.Kind := veakNone;
+      Completed[I].Result.Value := Null;
+      Continue;
+    end;
+
+    if Assigned(SourceField) then
+    begin
+      case SourceField.DataType of
+        ftShortint, ftByte, ftSmallint, ftWord,
+        ftInteger, ftLongWord, ftLargeint, ftAutoInc:
+          begin
+            if VarType(LegacyResults[I].Value) in
+              [varSmallint, varInteger, varInt64] then
+              Acc.AddInt(Int64(LegacyResults[I].Value))
+            else if VarIsFMTBcd(LegacyResults[I].Value) then
+            begin
+              // Firebird widens BIGINT SUM to a native decimal/INT128.
+              // Preserve its exact representation instead of coercing Int64.
+              BcdValue := VarToBcd(LegacyResults[I].Value);
+              Acc.AddBcd(BcdValue);
+            end
+            else
+              Acc.MarkUnsupported;
+          end;
+        ftBCD, ftFMTBcd:
+          begin
+            if VarIsFMTBcd(LegacyResults[I].Value) then
+            begin
+              BcdValue := VarToBcd(LegacyResults[I].Value);
+              Acc.AddBcd(BcdValue);
+            end
+            else if (VarType(LegacyResults[I].Value) = varCurrency) and
+              (SourceField.DataType = ftBCD) and (SourceField.Size <= 4) then
+              // Firebird MIN/MAX of a native four-place decimal can map to
+              // TBCDField.Value (varCurrency). Preserve scaled units without
+              // admitting a floating projection or narrowing a high-scale field.
+              Acc.AddBcd(StrToBcd(CurrToStr(Currency(LegacyResults[I].Value),
+                TFormatSettings.Invariant), TFormatSettings.Invariant))
+            else
+              Acc.MarkUnsupported;
+          end;
+        ftFloat, ftSingle, ftExtended:
+          Acc.AddApprox(Double(LegacyResults[I].Value));
+      else
+        Acc.MarkUnsupported;
+      end;
+    end
+    else
+      Acc.MarkUnsupported;
+
+    // AddBcd/AddApprox describe the one mapped aggregate, not its row scope.
+    // AVG divides SUM by the actual non-null count in every supported branch.
+    Acc.SetCounts(Count, LegacyResults[I].NullCount);
+    case ARequests[I].AggType of
+      vatCount: Operation := 1;
+      vatSum: Operation := 2;
+      vatAvg: Operation := 3;
+      vatMin: Operation := 4;
+      vatMax: Operation := 5;
+    else
+      Operation := 0;
+    end;
+    Completed[I].Result := Acc.Finish(Operation, -1);
+  end;
+  AResults := Completed;
+  Result := True;
+end;
+
+function TVittixFireDACProvider.OpenDataScope(ADataSet: TDataSet;
+  AScope: TVittixDataScope; const AContinue: TFunc<Boolean>;
+  out AResult: TDataSet; out AReason: string): Boolean;
+var
+  Q: TFDQuery;
+  SQL: string;
+begin
+  Result := False; AResult := nil; AReason := '';
+  if (FQuery = nil) or (ADataSet <> FQuery) or not FQuery.Active then
+  begin AReason := 'Scope provider is not bound to this active query'; Exit end;
+  if not (AScope in [vdsFilteredDataset, vdsEntireDataset]) then
+  begin AReason := 'Provider scope requires FilteredDataset or EntireDataset'; Exit end;
+  SQL := FQuery.SQL.Text;
+  if (AScope = vdsEntireDataset) and (FOriginalSQL <> '') then SQL := FOriginalSQL;
+  if not ScopeSourceMatches(AReason) or not IsReadScopeSQL(SQL, AReason) or
+    not PortableScopeFields(FQuery, AReason) then Exit;
+  if FQuery.State in dsEditModes then
+    raise EVittixDataScopeError.Create('Post or cancel the edit before a scoped operation');
+  if Assigned(AContinue) and not AContinue() then raise EAbort.Create('Scope acquisition cancelled');
+  Q := TFDQuery.Create(nil);
+  try
+    Q.Connection := FQuery.Connection;
+    Q.Transaction := FQuery.Transaction;
+    Q.FormatOptions.Assign(FQuery.FormatOptions);
+    Q.FetchOptions.Assign(FQuery.FetchOptions);
+    Q.FetchOptions.RecsSkip := 0;
+    Q.FetchOptions.RecsMax := -1;
+    Q.FetchOptions.Unidirectional := False;
+    if (AScope = vdsEntireDataset) and (FOriginalSQL <> '') then
+    begin
+      Q.SQL.Text := FOriginalSQL;
+      CopyCurrentScopeParams(Q);
+    end
+    else
+    begin
+      Q.SQL.Text := FQuery.SQL.Text;
+      Q.Params.Assign(FQuery.Params);
+      Q.Macros.Assign(FQuery.Macros);
+    end;
+    Q.Open;
+    AResult := Q;
+    Result := True;
+  except Q.Free; raise end;
+end;
+
+function TVittixFireDACProvider.CanAggregateScope(ADataSet: TDataSet;
+  AScope: TVittixDataScope; out AReason: string): Boolean;
+var Base: string;
+begin
+  Result := False; AReason := '';
+  if (FQuery = nil) or (ADataSet <> FQuery) or not FQuery.Active or
+    not (AScope in [vdsFilteredDataset, vdsEntireDataset]) then
+  begin AReason := 'An active bound query and a full-dataset scope are required'; Exit end;
+  Base := FOriginalSQL;
+  if Base = '' then Base := FQuery.SQL.Text;
+  Result := ScopeSourceMatches(AReason) and IsReadScopeSQL(Base, AReason) and PortableScopeFields(FQuery, AReason) and
+    CheckWrappable(Base, AReason);
+end;
+
+function TVittixFireDACProvider.CreateAggregateScope(
+  AScope: TVittixDataScope): TVittixFireDACProvider;
+var
+  Reason, Base: string;
+  I: Integer;
+  Param: TFDParam;
+begin
+  Result := nil;
+  if (FQuery = nil) or not FQuery.Active or
+    not (AScope in [vdsFilteredDataset, vdsEntireDataset]) then Exit;
+  Base := FOriginalSQL;
+  if Base = '' then Base := FQuery.SQL.Text;
+  if not CanAggregateScope(FQuery, AScope, Reason) then
+  begin FLastFallbackReason := Reason; Exit end;
+  Result := TVittixFireDACProvider.Create(FQuery);
+  Result.FOriginalSQL := Base;
+  Result.SaveAppParams;
+  if AScope = vdsFilteredDataset then
+  begin
+    Result.FLastWhere := FLastWhere;
+    Result.FLastFilterParams := Copy(FLastFilterParams);
+    for I := 0 to High(Result.FLastFilterParams) do
+    begin
+      Param := FQuery.Params.FindParam(Result.FLastFilterParams[I].Name);
+      if Param = nil then Continue;
+      Result.FLastFilterParams[I].Value := Param.Value;
+      Result.FLastFilterParams[I].DataType := Param.DataType;
+    end;
+  end;
+end;
+
+function TVittixFireDACProvider.FetchScopedAggregates(AScope: TVittixDataScope;
+  const ARequests: TArray<TVittixAggRequest>; out AResults: TArray<TVittixAggResult>): Boolean;
+var P: TVittixFireDACProvider; Hold: IVittixDataProvider;
+begin
+  AResults := nil;
+  P := CreateAggregateScope(AScope);
+  if P = nil then Exit(False);
+  Hold := P;
+  try Result := P.FetchAggregates(ARequests, AResults)
+  finally
+    // Scope instances never own or rewrite the live query on destruction.
+    P.FOriginalSQL := '';
+    Hold := nil;
+  end;
+end;
+
+function TVittixFireDACProvider.FetchScopedExactAggregates(AScope: TVittixDataScope;
+  const ARequests: TArray<TVittixAggRequest>; out AResults: TArray<TVittixExactAggResult>): Boolean;
+var P: TVittixFireDACProvider; Hold: IVittixDataProvider;
+begin
+  AResults := nil;
+  P := CreateAggregateScope(AScope);
+  if P = nil then Exit(False);
+  Hold := P;
+  try Result := P.FetchExactAggregates(ARequests, AResults)
+  finally
+    P.FOriginalSQL := '';
+    Hold := nil;
   end;
 end;
 
@@ -890,4 +1662,30 @@ begin
   Result := DialectName;
 end;
 
+function NativeMemTableMutationView(Data: TDataSet; out Key: string): Boolean;
+var Mem: TFDMemTable; Index: TFDIndex; I: Integer;
+begin
+  Result := False;
+  Key := '';
+  if Data.ClassType <> TFDMemTable then Exit;
+  Mem := TFDMemTable(Data);
+  Result := (Mem.CloneSource = nil) and (Mem.MasterSource = nil) and
+    (Mem.DataSetField = nil) and not Mem.IsRanged and
+    (Mem.FilterChanges = [rtUnmodified, rtModified, rtInserted]);
+  Key := Mem.IndexName + #0 + Mem.IndexFieldNames;
+  for I := 0 to Mem.Indexes.Count - 1 do
+  begin
+    Index := Mem.Indexes[I];
+    if not Index.Selected then Continue;
+    if Index.Distinct or (Index.Filter <> '') or
+      ((soUnique in Index.Options) and not Mem.ConstraintsEnabled) then Exit(False);
+    Key := Key + #0 + Index.Expression + #0 + Index.Fields + #0 +
+      Index.DescFields + #0 + Index.CaseInsFields;
+  end;
+end;
+
+initialization
+  TVittixMutationJournal.RegisterSource(TFDMemTable, NativeMemTableMutationView);
+finalization
+  TVittixMutationJournal.UnregisterSource(TFDMemTable);
 end.
