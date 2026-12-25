@@ -28,6 +28,22 @@ beside each test binary (for example `CTPSmoke.ini`). Use the structure of
 test-only absolute `ArtworkRoot`. Supply its database password through
 `AWM_APP_PASSWORD` or the ignored local INI.
 
+## Order workflow test
+
+`OrderWorkflowSmoke` covers sign-in, the forced password change, order and job
+entry, proof approval, production gates, hold, dispatch, close and duplication.
+
+It needs its **own fresh** database with all migrations applied. Skip preparation
+step 3: the test expects the seeded `admin` password and changes it itself. Point
+its INI at the `AWM_APP` account, so that missing database grants show up too.
+
+```bat
+dcc32 -B -U"common;datamodules;forms;third_party\VittixDBGrid\source" -Ebuild\tests -NUbuild\tests tests\OrderWorkflowSmoke.dpr
+```
+
+It prints one line per check, writes `workflow-test-output\result.txt` beside the
+executable and exits with code 1 on failure.
+
 ## CTP tests
 
 Run `CTPSmoke.exe` first on a fresh fixture, then `CTPUISmoke.exe` against that
