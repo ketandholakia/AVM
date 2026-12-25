@@ -44,6 +44,16 @@ dcc32 -B -U"common;datamodules;forms;third_party\VittixDBGrid\source" -Ebuild\te
 It prints one line per check, writes `workflow-test-output\result.txt` beside the
 executable and exits with code 1 on failure.
 
+## Paste jobs test
+
+`PasteJobsSmoke` covers reading cells copied from a spreadsheet and adding the
+pasted jobs in one transaction. Prepare it like the order workflow test below,
+with its own fresh database:
+
+```bat
+dcc32 -B -U"common;datamodules;forms;third_party\VittixDBGrid\source" -Ebuild\tests -NUbuild\tests tests\PasteJobsSmoke.dpr
+```
+
 ## CTP tests
 
 Run `CTPSmoke.exe` first on a fresh fixture, then `CTPUISmoke.exe` against that

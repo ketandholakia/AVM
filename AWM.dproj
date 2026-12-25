@@ -98,6 +98,7 @@
         <DCCReference Include="common\uFormat.pas"/>
         <DCCReference Include="common\uCustomers.pas"/>
         <DCCReference Include="common\uJobs.pas"/>
+        <DCCReference Include="common\uJobPaste.pas"/>
         <DCCReference Include="common\uArtwork.pas"/>
         <DCCReference Include="common\uCTP.pas" />
         <DCCReference Include="forms\frmCTP.pas" />
@@ -144,6 +145,7 @@
         <DCCReference Include="forms\frmProofs.pas"/>
         <DCCReference Include="forms\frmArtwork.pas"/>
         <DCCReference Include="forms\frmJobEdit.pas"/>
+        <DCCReference Include="forms\frmPasteJobs.pas"/>
         <DCCReference Include="forms\frmCustomers.pas"/>
         <DCCReference Include="forms\frmLogin.pas"/>
         <DCCReference Include="forms\frmMain.pas"/>

@@ -16,7 +16,11 @@ type
   end;
 
 function LoadJob(AId: Int64): TOrderJob;
+{ Trims the text fields and checks the values; raises on the first problem. }
+function PrepareJob(const AJob: TOrderJob): TOrderJob;
 procedure SaveJob(var AJob: TOrderJob);
+{ Adds several new jobs in one transaction: all are saved, or none. }
+procedure SaveJobs(AOrderId: Int64; const AJobs: TArray<TOrderJob>);
 
 implementation
 
@@ -93,19 +97,16 @@ begin
   AppDB.ExecNonQuery('UPDATE ARTWORKS SET ASSIGNED_TO=:u WHERE ORDER_ITEM_ID=:id',[OperatorValue,AItemId]);
 end;
 
-procedure SaveJob(var AJob: TOrderJob);
-var J, Previous: TOrderJob; Q: TFDQuery; NewId: Int64; NewVersion, NewLine: Integer;
+function PrepareJob(const AJob: TOrderJob): TOrderJob;
+var J: TOrderJob;
   procedure CheckText(const Value, Title: string; MaxLen: Integer);
   begin
     if Length(Value) > MaxLen then raise Exception.CreateFmt('%s must be at most %d characters.', [Title, MaxLen]);
   end;
 begin
-  if not AppSession.HasPermission('order.edit') then
-    raise Exception.Create('You do not have permission to add or edit order jobs.');
   J := AJob;
   J.Name := Trim(J.Name); J.UOM := UpperCase(Trim(J.UOM));
   J.SizeText := Trim(J.SizeText); J.Colours := Trim(J.Colours); J.Remarks := Trim(J.Remarks);
-  if J.OrderId <= 0 then raise Exception.Create('Save the order before adding jobs.');
   if J.Name = '' then raise Exception.Create('Enter a job name.');
   CheckText(J.Name, 'Job name', 150); CheckText(J.SizeText, 'Size', 60);
   CheckText(J.Colours, 'Colours', 120); CheckText(J.UOM, 'Unit', 10); CheckText(J.Remarks, 'Remarks', 300);
@@ -117,6 +118,81 @@ begin
   if J.HasColourCount and ((J.ColourCount < 0) or (J.ColourCount > 32767)) then
     raise Exception.Create('Colour count must be between 0 and 32767.');
   if J.HasPages and (J.Pages <= 0) then raise Exception.Create('Pages must be a positive whole number.');
+  Result := J;
+end;
+
+{ Writes one prepared job. The caller owns the transaction. }
+procedure WriteJob(Q: TFDQuery; const J: TOrderJob; out NewId: Int64; out NewVersion, NewLine: Integer);
+var Previous: TOrderJob;
+begin
+  { Lock the parent before max+1 numbering so simultaneous adds serialize. }
+  Q.Close;
+  Q.SQL.Text := 'SELECT STAGE_ID FROM ORDERS WHERE ID=:oid WITH LOCK';
+  Q.ParamByName('oid').AsLargeInt := J.OrderId;
+  Q.Open;
+  if Q.IsEmpty then raise Exception.Create('Order no longer exists.');
+  if Q.FieldByName('STAGE_ID').AsInteger in [7, 8] then
+    raise Exception.Create('Jobs cannot be changed on a completed or cancelled order.');
+  Q.Close;
+  Previous := Default(TOrderJob);
+  if J.Id <> 0 then
+  begin
+    Previous := LoadJob(J.Id);
+    if (Previous.OrderId <> J.OrderId) or (Previous.RowVersion <> J.RowVersion) then
+      raise EConflict.Create('This job changed in another session. Reload before saving.');
+    if Integer(AppDB.ExecScalar('SELECT STAGE_ID FROM ORDER_ITEMS WHERE ID=:id', [J.Id])) in [7, 8] then
+      raise Exception.Create('Completed or cancelled jobs cannot be edited.');
+  end;
+  if (J.AssigneeId <> Previous.AssigneeId) and not AppSession.HasPermission('item.assign_operator') then
+    raise Exception.Create('You do not have permission to assign an operator.');
+  CheckJobLookup('MATERIALS', J.MaterialId, Previous.MaterialId);
+  CheckJobLookup('JOB_TYPES', J.JobTypeId, Previous.JobTypeId);
+  CheckJobLookup('PRINT_FORMS', J.PrintFormId, Previous.PrintFormId);
+  CheckJobLookup('APP_USERS', J.AssigneeId, Previous.AssigneeId);
+  if J.Id = 0 then
+  begin
+    Q.SQL.Text := 'SELECT ITEM_ID, LINE_NO FROM SP_ADD_ITEM(:oid,:name,:qty,:size,:mat,:type,:print,:colours,:cc,:pages,:due,:priority,:assignee)';
+    Q.ParamByName('oid').AsLargeInt := J.OrderId;
+    BindJobDetails(Q,J);
+    Q.Open;
+    NewId := Q.FieldByName('ITEM_ID').AsLargeInt;
+    NewLine := Q.FieldByName('LINE_NO').AsInteger;
+    Q.Close;
+    Q.SQL.Text := 'UPDATE ORDER_ITEMS SET UOM=:uom, REMARKS=:remarks WHERE ID=:id RETURNING ROW_VERSION';
+  end
+  else
+  begin
+    NewId := J.Id; NewLine := Previous.LineNo;
+    Q.SQL.Text := 'UPDATE ORDER_ITEMS SET JOB_NAME=:name,QTY=:qty,SIZE_TEXT=:size,MATERIAL_ID=:mat,' +
+      'JOB_TYPE_ID=:type,PRINT_FORM_ID=:print,COLOURS=:colours,COLOUR_COUNT=:cc,PAGES=:pages,' +
+      'DUE_DATE=:due,PRIORITY=:priority,ASSIGNEE_ID=:assignee,UOM=:uom,REMARKS=:remarks ' +
+      'WHERE ID=:id AND ORDER_ID=:oid AND ROW_VERSION=:rv RETURNING ROW_VERSION';
+    Q.ParamByName('oid').AsLargeInt := J.OrderId;
+    Q.ParamByName('rv').AsInteger := J.RowVersion;
+    BindJobDetails(Q,J);
+  end;
+  Q.ParamByName('id').AsLargeInt := NewId;
+  Q.ParamByName('uom').AsString := J.UOM;
+  Q.ParamByName('remarks').AsString := J.Remarks;
+  Q.Open;
+  if Q.IsEmpty or Q.Fields[0].IsNull then raise EConflict.Create('This job changed in another session. Reload before saving.');
+  NewVersion := Q.Fields[0].AsInteger;
+  Q.Close;
+  if J.AssigneeId<>Previous.AssigneeId then SyncJobArtworkOperator(NewId,J.AssigneeId);
+end;
+
+procedure RequireJobEdit(AOrderId: Int64);
+begin
+  if not AppSession.HasPermission('order.edit') then
+    raise Exception.Create('You do not have permission to add or edit order jobs.');
+  if AOrderId <= 0 then raise Exception.Create('Save the order before adding jobs.');
+end;
+
+procedure SaveJob(var AJob: TOrderJob);
+var J: TOrderJob; Q: TFDQuery; NewId: Int64; NewVersion, NewLine: Integer;
+begin
+  RequireJobEdit(AJob.OrderId);
+  J := PrepareJob(AJob);
   AppDB.EnsureConnected;
   Q := TFDQuery.Create(nil);
   try
@@ -124,64 +200,37 @@ begin
     AppDB.WithTx(
       procedure
       begin
-        { Lock the parent before max+1 numbering so simultaneous adds serialize. }
-        Q.Close;
-        Q.SQL.Text := 'SELECT STAGE_ID FROM ORDERS WHERE ID=:oid WITH LOCK';
-        Q.ParamByName('oid').AsLargeInt := J.OrderId;
-        Q.Open;
-        if Q.IsEmpty then raise Exception.Create('Order no longer exists.');
-        if Q.FieldByName('STAGE_ID').AsInteger in [7, 8] then
-          raise Exception.Create('Jobs cannot be changed on a completed or cancelled order.');
-        Q.Close;
-        Previous := Default(TOrderJob);
-        if J.Id <> 0 then
-        begin
-          Previous := LoadJob(J.Id);
-          if (Previous.OrderId <> J.OrderId) or (Previous.RowVersion <> J.RowVersion) then
-            raise EConflict.Create('This job changed in another session. Reload before saving.');
-          if Integer(AppDB.ExecScalar('SELECT STAGE_ID FROM ORDER_ITEMS WHERE ID=:id', [J.Id])) in [7, 8] then
-            raise Exception.Create('Completed or cancelled jobs cannot be edited.');
-        end;
-        if (J.AssigneeId <> Previous.AssigneeId) and not AppSession.HasPermission('item.assign_operator') then
-          raise Exception.Create('You do not have permission to assign an operator.');
-        CheckJobLookup('MATERIALS', J.MaterialId, Previous.MaterialId);
-        CheckJobLookup('JOB_TYPES', J.JobTypeId, Previous.JobTypeId);
-        CheckJobLookup('PRINT_FORMS', J.PrintFormId, Previous.PrintFormId);
-        CheckJobLookup('APP_USERS', J.AssigneeId, Previous.AssigneeId);
-        if J.Id = 0 then
-        begin
-          Q.SQL.Text := 'SELECT ITEM_ID, LINE_NO FROM SP_ADD_ITEM(:oid,:name,:qty,:size,:mat,:type,:print,:colours,:cc,:pages,:due,:priority,:assignee)';
-          Q.ParamByName('oid').AsLargeInt := J.OrderId;
-          BindJobDetails(Q,J);
-          Q.Open;
-          NewId := Q.FieldByName('ITEM_ID').AsLargeInt;
-          NewLine := Q.FieldByName('LINE_NO').AsInteger;
-          Q.Close;
-          Q.SQL.Text := 'UPDATE ORDER_ITEMS SET UOM=:uom, REMARKS=:remarks WHERE ID=:id RETURNING ROW_VERSION';
-        end
-        else
-        begin
-          NewId := J.Id; NewLine := Previous.LineNo;
-          Q.SQL.Text := 'UPDATE ORDER_ITEMS SET JOB_NAME=:name,QTY=:qty,SIZE_TEXT=:size,MATERIAL_ID=:mat,' +
-            'JOB_TYPE_ID=:type,PRINT_FORM_ID=:print,COLOURS=:colours,COLOUR_COUNT=:cc,PAGES=:pages,' +
-            'DUE_DATE=:due,PRIORITY=:priority,ASSIGNEE_ID=:assignee,UOM=:uom,REMARKS=:remarks ' +
-            'WHERE ID=:id AND ORDER_ID=:oid AND ROW_VERSION=:rv RETURNING ROW_VERSION';
-          Q.ParamByName('oid').AsLargeInt := J.OrderId;
-          Q.ParamByName('rv').AsInteger := J.RowVersion;
-          BindJobDetails(Q,J);
-        end;
-        Q.ParamByName('id').AsLargeInt := NewId;
-        Q.ParamByName('uom').AsString := J.UOM;
-        Q.ParamByName('remarks').AsString := J.Remarks;
-        Q.Open;
-        if Q.IsEmpty or Q.Fields[0].IsNull then raise EConflict.Create('This job changed in another session. Reload before saving.');
-        NewVersion := Q.Fields[0].AsInteger;
-        Q.Close;
-        if J.AssigneeId<>Previous.AssigneeId then SyncJobArtworkOperator(NewId,J.AssigneeId);
+        WriteJob(Q, J, NewId, NewVersion, NewLine);
       end);
   finally Q.Free; end;
   J.Id := NewId; J.RowVersion := NewVersion; J.LineNo := NewLine;
   AJob := J;
+  AppSession.Touch;
+end;
+
+procedure SaveJobs(AOrderId: Int64; const AJobs: TArray<TOrderJob>);
+var Ready: TArray<TOrderJob>; Q: TFDQuery; I: Integer;
+begin
+  RequireJobEdit(AOrderId);
+  if Length(AJobs) = 0 then raise Exception.Create('There are no jobs to add.');
+  SetLength(Ready, Length(AJobs));
+  for I := 0 to High(AJobs) do
+  begin
+    Ready[I] := PrepareJob(AJobs[I]);
+    Ready[I].Id := 0;
+    Ready[I].OrderId := AOrderId;
+  end;
+  AppDB.EnsureConnected;
+  Q := TFDQuery.Create(nil);
+  try
+    Q.Connection := AppDB.Conn;
+    AppDB.WithTx(
+      procedure
+      var J: TOrderJob; NewId: Int64; NewVersion, NewLine: Integer;
+      begin
+        for J in Ready do WriteJob(Q, J, NewId, NewVersion, NewLine);
+      end);
+  finally Q.Free; end;
   AppSession.Touch;
 end;
 

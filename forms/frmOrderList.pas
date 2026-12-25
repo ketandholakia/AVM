@@ -11,7 +11,7 @@ private
  cmbStage,FCustomer,FSort:TComboBox;
  FPending:TCheckBox;
  btnNew,btnDuplicate,FEditOrder,FOrderActions,FAddJob,FEditJob,FArtwork,FActivity:TButton;
- FPurchaseOrder,FCTP:TButton;
+ FPurchaseOrder,FCTP,FPasteJobs:TButton;
  lblCount,FJobCount,FOrderHeader:TLabel;
  grdOrders,FJobGrid:TAWMDBGrid;
  qOrders,FJobs:TFDQuery;
@@ -41,6 +41,7 @@ private
  procedure NewClick(Sender:TObject);
  procedure DuplicateClick(Sender:TObject);
  procedure EditJobClick(Sender:TObject);
+ procedure PasteJobsClick(Sender:TObject);
  procedure ArtworkClick(Sender:TObject);
  procedure ActivityClick(Sender:TObject);
  procedure Alert(Sender:TFDCustomEventAlerter; const EventName:string; const Argument:Variant);
@@ -52,7 +53,7 @@ public
  destructor Destroy; override;
 end;
 implementation
-uses frmOrderEdit,frmJobEdit,frmOrderCopy,frmJobActivity,frmOrderActions,frmDocuments,uStageColors,uOrderBrowser,uAppMenus,frmCTP;
+uses frmOrderEdit,frmJobEdit,frmPasteJobs,frmOrderCopy,frmJobActivity,frmOrderActions,frmDocuments,uStageColors,uOrderBrowser,uAppMenus,frmCTP;
 constructor TfrmOrderList.Create(AOwner:TComponent);
 begin inherited; BuildUI; LoadLists; LoadOrders; end;
 destructor TfrmOrderList.Destroy;
@@ -117,7 +118,8 @@ begin
  FArtwork:=Button(Tools,'Artwork / files',216,74,130,ArtworkClick);
  FActivity:=Button(Tools,'Job activity',358,74,110,ActivityClick); FActivity.Visible:=AppSession.HasPermission('reports.view');
  FCTP:=Button(Tools,'CTP / Gang...',480,74,130,CTPClick);
- FJobCount:=TLabel.Create(Self); FJobCount.Parent:=Tools; FJobCount.AutoSize:=False; FJobCount.SetBounds(625,81,450,22); FJobCount.Anchors:=[akLeft,akTop,akRight];
+ FPasteJobs:=Button(Tools,'Paste jobs...',622,74,110,PasteJobsClick);
+ FJobCount:=TLabel.Create(Self); FJobCount.Parent:=Tools; FJobCount.AutoSize:=False; FJobCount.SetBounds(745,81,450,22); FJobCount.Anchors:=[akLeft,akTop,akRight];
  InfoPanel:=TPanel.Create(Self); InfoPanel.Parent:=JobsPanel; InfoPanel.Align:=alBottom; InfoPanel.Height:=82; InfoPanel.BevelOuter:=bvNone;
  FDetail:=TMemo.Create(Self); FDetail.Parent:=InfoPanel; FDetail.Align:=alClient; FDetail.ReadOnly:=True; FDetail.ScrollBars:=ssVertical; FDetail.Color:=clBtnFace;
  FJobGrid:=MakeGrid(JobsPanel,FJobs); FJobGrid.OnDblClick:=ArtworkClick;
@@ -135,7 +137,7 @@ begin
  Bar:=TMainMenu.Create(Self); Menu:=Bar;
  Root:=AddAppMenu(Bar,'&File'); AddButtonMenu(Root,btnNew); AddCloseMenu(Root,Self,'&Close');
  Root:=AddAppMenu(Bar,'&Order'); AddButtonMenu(Root,FEditOrder); AddButtonMenu(Root,FOrderActions); AddButtonMenu(Root,FPurchaseOrder); AddButtonMenu(Root,btnDuplicate);
- Root:=AddAppMenu(Bar,'&Job / artwork'); AddButtonMenu(Root,FAddJob); AddButtonMenu(Root,FEditJob); AddButtonMenu(Root,FArtwork); AddButtonMenu(Root,FActivity); AddButtonMenu(Root,FCTP);
+ Root:=AddAppMenu(Bar,'&Job / artwork'); AddButtonMenu(Root,FAddJob); AddButtonMenu(Root,FPasteJobs); AddButtonMenu(Root,FEditJob); AddButtonMenu(Root,FArtwork); AddButtonMenu(Root,FActivity); AddButtonMenu(Root,FCTP);
 end;
 function TfrmOrderList.SelectedOrder:Int64;
 begin Result:=0; if qOrders.Active and not qOrders.IsEmpty then Result:=qOrders.FieldByName('ID').AsLargeInt; end;
@@ -191,8 +193,8 @@ begin
  FJobCount.Caption:=Format('%d shown / %d jobs | Approval: latest version and proof',[FJobs.RecordCount,qOrders.FieldByName('ITEM_COUNT').AsInteger]);
  CanEdit:=AppSession.HasPermission('order.edit') and not (qOrders.FieldByName('STAGE_ID').AsInteger in [7,8]) and qOrders.FieldByName('ON_HOLD_AT').IsNull;
  end else FJobCount.Caption:='No jobs to display. Select an order above.';
- FAddJob.Visible:=AppSession.HasPermission('order.edit'); FEditJob.Visible:=FAddJob.Visible; FAddJob.Enabled:=CanEdit;
- except on E:Exception do begin FJobs.Close; FAddJob.Enabled:=False; FJobCount.Caption:='Cannot load jobs: '+E.Message; end; end;
+ FAddJob.Visible:=AppSession.HasPermission('order.edit'); FEditJob.Visible:=FAddJob.Visible; FAddJob.Enabled:=CanEdit; FPasteJobs.Visible:=FAddJob.Visible; FPasteJobs.Enabled:=CanEdit;
+ except on E:Exception do begin FJobs.Close; FAddJob.Enabled:=False; FPasteJobs.Enabled:=False; FJobCount.Caption:='Cannot load jobs: '+E.Message; end; end;
  FLoading:=False; JobSelected(FJobs);
 end;
 procedure TfrmOrderList.JobSelected(DataSet:TDataSet);
@@ -285,6 +287,14 @@ begin
  Id:=SelectedOrder; if Id=0 then Exit; AppSession.Touch; FBusy:=True;
  try Dialog:=TfrmDocuments.Create(Self); try Dialog.ConfigurePurchaseOrder(Id); Dialog.ShowModal; finally Dialog.Free; end;
  except on E:Exception do ShowMessage('Cannot open purchase order attachments: '+E.Message); end;
+ FBusy:=False; LoadOrders;
+end;
+procedure TfrmOrderList.PasteJobsClick(Sender:TObject);
+var OrderId:Int64;
+begin
+ OrderId:=SelectedOrder;
+ if (OrderId=0) or not AppSession.HasPermission('order.edit') then Exit; AppSession.Touch; FBusy:=True;
+ try PasteJobsIntoOrder(Self,OrderId); except on E:Exception do ShowMessage('Cannot paste jobs: '+E.Message); end;
  FBusy:=False; LoadOrders;
 end;
 procedure TfrmOrderList.EditJobClick(Sender:TObject);

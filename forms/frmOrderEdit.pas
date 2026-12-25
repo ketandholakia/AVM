@@ -26,7 +26,7 @@ type
     dtpDue:TDateTimePicker;
     btnSave, btnClose, btnCustomers,btnActions,btnDocuments,btnTickets,btnDispatchNotes: TButton;
     btnAddJob, btnEditJob, btnRefreshJobs: TButton;
-    btnPurchaseOrder,btnCTP:TButton;
+    btnPurchaseOrder,btnCTP,btnPasteJobs:TButton;
     lblJobCount: TLabel;
     grdLines: TAWMDBGrid;
     dsLines: TDataSource;
@@ -45,6 +45,7 @@ type
     procedure DispatchNotesClick(Sender:TObject);
     procedure JobActivityClick(Sender:TObject);
     procedure AddJobClick(Sender: TObject);
+    procedure PasteJobsClick(Sender: TObject);
     procedure EditJobClick(Sender: TObject);
     procedure RefreshJobsClick(Sender: TObject);
     procedure OpenJob(AJobId: Int64);
@@ -60,7 +61,7 @@ type
 
 implementation
 
-uses frmCustomers, frmJobEdit,uOrders,frmOrderActions,frmDocuments,frmJobTicket,frmDispatchNote,frmJobActivity,frmCTP;
+uses frmCustomers, frmJobEdit,frmPasteJobs,uOrders,frmOrderActions,frmDocuments,frmJobTicket,frmDispatchNote,frmJobActivity,frmCTP;
 
 constructor TfrmOrderEdit.Create(AOwner: TComponent);
 begin
@@ -207,6 +208,8 @@ begin
 
   Toolbar.Height:=72;
   btnCTP:=TButton.Create(Self); btnCTP.Parent:=Toolbar; btnCTP.SetBounds(490,8,140,28); btnCTP.Caption:='CTP / Gang...'; btnCTP.OnClick:=CTPClick;
+  btnPasteJobs:=TButton.Create(Self); btnPasteJobs.Parent:=Toolbar; btnPasteJobs.SetBounds(642,8,128,28);
+  btnPasteJobs.Caption:='Paste jobs...'; btnPasteJobs.OnClick:=PasteJobsClick; btnPasteJobs.Enabled:=False;
   grdLines := TAWMDBGrid.Create(Self);
   grdLines.Parent := pnlLines;
   grdLines.Align := alClient;
@@ -355,6 +358,7 @@ begin
   qLines.Close;
   btnAddJob.Enabled := (FOrderId > 0) and AppSession.HasPermission('order.edit');
   btnEditJob.Enabled := False;
+  btnPasteJobs.Enabled := btnAddJob.Enabled;
   lblJobCount.Caption := 'Save the order before adding jobs.';
   btnDocuments.Enabled:=FOrderId>0;
   btnPurchaseOrder.Enabled:=FOrderId>0;
@@ -367,6 +371,7 @@ begin
   else if State.Stage=7 then lblStatus.Caption:='Order closed. Details are read only.';
   btnActions.Enabled:=True; btnSave.Enabled:=Writable and AppSession.HasPermission('order.edit');
   btnAddJob.Enabled:=Writable and AppSession.HasPermission('order.edit');
+  btnPasteJobs.Enabled:=btnAddJob.Enabled;
   cmbCustomer.Enabled:=btnSave.Enabled; edtPONo.ReadOnly:=not btnSave.Enabled;
   dtpDue.Enabled:=btnSave.Enabled; edtRemarks.ReadOnly:=not btnSave.Enabled;
   qLines.SQL.Text :=
@@ -471,6 +476,19 @@ end;
 
 procedure TfrmOrderEdit.AddJobClick(Sender: TObject);
 begin OpenJob(0); end;
+
+procedure TfrmOrderEdit.PasteJobsClick(Sender: TObject);
+begin
+  AppSession.Touch;
+  if (FOrderId <= 0) or not AppSession.HasPermission('order.edit') then Exit;
+  try
+    if PasteJobsIntoOrder(Self, FOrderId) then
+    begin
+      LoadLines;
+      lblStatus.Caption := 'Pasted jobs added.';
+    end;
+  except on E: Exception do ShowMessage('Cannot paste jobs: '+E.Message); end;
+end;
 
 procedure TfrmOrderEdit.EditJobClick(Sender: TObject);
 begin
