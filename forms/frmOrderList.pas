@@ -43,6 +43,7 @@ private
  procedure EditJobClick(Sender:TObject);
  procedure PasteJobsClick(Sender:TObject);
  procedure ArtworkClick(Sender:TObject);
+ procedure JobDblClick(Sender:TObject);
  procedure ActivityClick(Sender:TObject);
  procedure Alert(Sender:TFDCustomEventAlerter; const EventName:string; const Argument:Variant);
  procedure TimerTick(Sender:TObject);
@@ -104,7 +105,7 @@ begin
  Column(grdOrders,'ITEM_COUNT','Jobs',55); Column(grdOrders,'HOLD_STATUS','Hold',70); Column(grdOrders,'REMARKS','Remarks',250);
  Split:=TSplitter.Create(Self); Split.Parent:=Self; Split.Align:=alTop; Split.Height:=7; Split.MinSize:=110; Split.Top:=OrdersPanel.Top+OrdersPanel.Height;
  Bottom:=TPanel.Create(Self); Bottom.Parent:=Self; Bottom.Align:=alBottom; Bottom.Height:=42; Bottom.BevelOuter:=bvNone;
- L:=TLabel.Create(Self); L.Parent:=Bottom; L.SetBounds(12,12,960,20); L.Caption:='Select an order above to see its jobs and artwork below. Double-click a job to view artwork versions and files.';
+ L:=TLabel.Create(Self); L.Parent:=Bottom; L.SetBounds(12,12,960,20); L.Caption:='Select an order above to see its jobs and artwork below. Double-click a job to edit it; Shift+double-click for artwork versions and files.';
  B:=Button(Bottom,'Close',0,0,110,nil); B.Align:=alRight; B.Cancel:=True; B.ModalResult:=mrCancel;
  JobsPanel:=TPanel.Create(Self); JobsPanel.Parent:=Self; JobsPanel.Align:=alClient; JobsPanel.BevelOuter:=bvNone;
  Tools:=TPanel.Create(Self); Tools.Parent:=JobsPanel; Tools.Align:=alTop; Tools.Height:=112; Tools.BevelOuter:=bvNone;
@@ -122,7 +123,7 @@ begin
  FJobCount:=TLabel.Create(Self); FJobCount.Parent:=Tools; FJobCount.AutoSize:=False; FJobCount.SetBounds(745,81,450,22); FJobCount.Anchors:=[akLeft,akTop,akRight];
  InfoPanel:=TPanel.Create(Self); InfoPanel.Parent:=JobsPanel; InfoPanel.Align:=alBottom; InfoPanel.Height:=82; InfoPanel.BevelOuter:=bvNone;
  FDetail:=TMemo.Create(Self); FDetail.Parent:=InfoPanel; FDetail.Align:=alClient; FDetail.ReadOnly:=True; FDetail.ScrollBars:=ssVertical; FDetail.Color:=clBtnFace;
- FJobGrid:=MakeGrid(JobsPanel,FJobs); FJobGrid.OnDblClick:=ArtworkClick;
+ FJobGrid:=MakeGrid(JobsPanel,FJobs); FJobGrid.OnDblClick:=JobDblClick;
  FJobGrid.Options:=FJobGrid.Options+[dgMultiSelect];
  FJobGrid.OnFilterApplied:=GridFiltered;
  CTPMenu:=TMenuItem.Create(FJobGrid.PopupMenu); CTPMenu.Caption:='CTP / Gang jobs...'; CTPMenu.OnClick:=CTPClick; FJobGrid.PopupMenu.Items.Add(CTPMenu);
@@ -306,6 +307,13 @@ begin
  try F:=TfrmJobEdit.Create(Self); try F.OpenJob(OrderId,Id); F.ShowModal; finally F.Free; end;
  except on E:Exception do ShowMessage(E.Message); end;
  FBusy:=False; LoadOrders;
+end;
+procedure TfrmOrderList.JobDblClick(Sender:TObject);
+begin
+ if SelectedJob=0 then Exit;
+ if GetKeyState(VK_SHIFT)<0 then ArtworkClick(FArtwork)
+ else if FEditJob.Visible and FEditJob.Enabled then EditJobClick(FEditJob)
+ else ShowMessage('This job cannot be edited. Shift+double-click to view its artwork versions and files.');
 end;
 procedure TfrmOrderList.ArtworkClick(Sender:TObject);
 var F:TfrmArtworkHistory; Id:Int64;
