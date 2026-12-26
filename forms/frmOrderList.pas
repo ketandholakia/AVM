@@ -11,7 +11,7 @@ private
  cmbStage,FCustomer,FSort:TComboBox;
  FPending:TCheckBox;
  btnNew,btnDuplicate,FEditOrder,FOrderActions,FAddJob,FEditJob,FArtwork,FActivity:TButton;
- FPurchaseOrder,FCTP,FPasteJobs,FJobSheet,FNextStep:TButton;
+ FPurchaseOrder,FCTP,FPasteJobs,FJobSheet,FNextStep,FTooling:TButton;
  lblCount,FJobCount,FOrderHeader:TLabel;
  grdOrders,FJobGrid:TAWMDBGrid;
  qOrders,FJobs:TFDQuery;
@@ -47,6 +47,7 @@ private
  procedure JobDblClick(Sender:TObject);
  procedure NextStepClick(Sender:TObject);
  procedure ShowNextStep;
+ procedure ToolingClick(Sender:TObject);
  procedure ActivityClick(Sender:TObject);
  procedure Alert(Sender:TFDCustomEventAlerter; const EventName:string; const Argument:Variant);
  procedure TimerTick(Sender:TObject);
@@ -57,7 +58,7 @@ public
  destructor Destroy; override;
 end;
 implementation
-uses frmOrderEdit,frmJobEdit,frmPasteJobs,frmOrderCopy,frmJobActivity,frmOrderActions,frmDocuments,uStageColors,uOrderBrowser,uAppMenus,frmCTP,uReportPrint,uReportData,uNextStep;
+uses frmOrderEdit,frmJobEdit,frmPasteJobs,frmOrderCopy,frmJobActivity,frmOrderActions,frmDocuments,uStageColors,uOrderBrowser,uAppMenus,frmCTP,frmTooling,uReportPrint,uReportData,uNextStep;
 constructor TfrmOrderList.Create(AOwner:TComponent);
 begin inherited; BuildUI; LoadLists; LoadOrders; end;
 destructor TfrmOrderList.Destroy;
@@ -125,7 +126,8 @@ begin
  FCTP:=Button(Tools,'CTP / Gang...',480,74,130,CTPClick);
  FPasteJobs:=Button(Tools,'Paste jobs...',622,74,110,PasteJobsClick);
  FNextStep:=Button(Tools,'Next step',744,74,170,NextStepClick); FNextStep.Enabled:=False;
- FJobCount:=TLabel.Create(Self); FJobCount.Parent:=Tools; FJobCount.AutoSize:=False; FJobCount.SetBounds(926,81,420,22); FJobCount.Anchors:=[akLeft,akTop,akRight];
+ FTooling:=Button(Tools,'Plates / dies...',926,74,130,ToolingClick); FTooling.Enabled:=False;
+ FJobCount:=TLabel.Create(Self); FJobCount.Parent:=Tools; FJobCount.AutoSize:=False; FJobCount.SetBounds(705,42,420,22); FJobCount.Anchors:=[akLeft,akTop,akRight];
  InfoPanel:=TPanel.Create(Self); InfoPanel.Parent:=JobsPanel; InfoPanel.Align:=alBottom; InfoPanel.Height:=82; InfoPanel.BevelOuter:=bvNone;
  FDetail:=TMemo.Create(Self); FDetail.Parent:=InfoPanel; FDetail.Align:=alClient; FDetail.ReadOnly:=True; FDetail.ScrollBars:=ssVertical; FDetail.Color:=clBtnFace;
  FJobGrid:=MakeGrid(JobsPanel,FJobs); FJobGrid.OnDblClick:=JobDblClick;
@@ -143,7 +145,7 @@ begin
  Bar:=TMainMenu.Create(Self); Menu:=Bar;
  Root:=AddAppMenu(Bar,'&File'); AddButtonMenu(Root,btnNew); AddCloseMenu(Root,Self,'&Close');
  Root:=AddAppMenu(Bar,'&Order'); AddButtonMenu(Root,FEditOrder); AddButtonMenu(Root,FOrderActions); AddButtonMenu(Root,FPurchaseOrder); AddButtonMenu(Root,FJobSheet); AddButtonMenu(Root,btnDuplicate);
- Root:=AddAppMenu(Bar,'&Job / artwork'); AddButtonMenu(Root,FAddJob); AddButtonMenu(Root,FPasteJobs); AddButtonMenu(Root,FEditJob); AddButtonMenu(Root,FArtwork); AddButtonMenu(Root,FActivity); AddButtonMenu(Root,FCTP); AddButtonMenu(Root,FNextStep);
+ Root:=AddAppMenu(Bar,'&Job / artwork'); AddButtonMenu(Root,FAddJob); AddButtonMenu(Root,FPasteJobs); AddButtonMenu(Root,FEditJob); AddButtonMenu(Root,FArtwork); AddButtonMenu(Root,FActivity); AddButtonMenu(Root,FCTP); AddButtonMenu(Root,FNextStep); AddButtonMenu(Root,FTooling);
 end;
 procedure TfrmOrderList.JobSheetClick(Sender:TObject);
 var Data:TReportData;
@@ -215,7 +217,7 @@ end;
 procedure TfrmOrderList.JobSelected(DataSet:TDataSet);
 var Q:TFDQuery; Files,VersionText:string;
 begin
- if FLoading then Exit; FDetail.Clear; ShowNextStep;
+ if FLoading then Exit; FDetail.Clear; ShowNextStep; FTooling.Enabled:=SelectedJob<>0;
  FEditJob.Enabled:=FAddJob.Enabled and (SelectedJob<>0); FArtwork.Enabled:=SelectedJob<>0; FActivity.Enabled:=(SelectedJob<>0) and AppSession.HasPermission('reports.view');
  if SelectedJob=0 then Exit;
  if FJobs.FieldByName('STAGE_ID').AsInteger in [7,8] then FEditJob.Enabled:=False;
@@ -347,6 +349,17 @@ begin
   except on E:Exception do ShowMessage(E.Message); end;
  finally FBusy:=False; end;
  LoadOrders;
+end;
+procedure TfrmOrderList.ToolingClick(Sender:TObject);
+var F:TfrmTooling; Id:Int64;
+begin
+ Id:=SelectedJob; if Id=0 then Exit; AppSession.Touch; FBusy:=True;
+ try
+  try
+   F:=TfrmTooling.Create(Self); try F.FocusJob(Id); F.ShowModal; finally F.Free; end;
+  except on E:Exception do ShowMessage(E.Message); end;
+ finally FBusy:=False; end;
+ LoadJobs;
 end;
 procedure TfrmOrderList.ArtworkClick(Sender:TObject);
 var F:TfrmArtworkHistory; Id:Int64;

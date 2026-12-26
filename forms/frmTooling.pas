@@ -1,6 +1,6 @@
 unit frmTooling;
 interface
-uses System.SysUtils,System.Classes,System.Types,System.UITypes,Data.DB,FireDAC.Comp.Client,
+uses System.SysUtils,System.Classes,System.Variants,System.Types,System.UITypes,Data.DB,FireDAC.Comp.Client,
   Vcl.Forms,Vcl.Controls,Vcl.StdCtrls,Vcl.ExtCtrls,Vcl.ComCtrls,Vcl.DBGrids,uAWMGrid,Vcl.Grids,Vcl.Dialogs,
   dmDB,dmSession,uTooling,uStageColors,frmArtwork;
 type
@@ -40,6 +40,8 @@ type
   public
     constructor Create(AOwner:TComponent); override;
     procedure Reload;
+    { Shows one job: its tooling if it has any, else the job ready for adding. }
+    procedure FocusJob(ItemId:Int64);
   end;
 implementation
 const ToolStatuses:array[0..4] of string=('PLANNED','SENT','RECEIVED','USED','CANCELLED');
@@ -152,6 +154,12 @@ begin
     except FJobs.Close; FTools.Close; FHistory.Close; FMessage.Caption:='Could not load tooling. Refresh to try again.'; raise; end;
   finally FLoading:=False; end;
   Selected(FTools);
+end;
+procedure TfrmTooling.FocusJob(ItemId:Int64);
+begin
+  FSearch.Text:=VarToStr(AppDB.ExecScalar('SELECT O.ORDER_NO FROM ORDER_ITEMS I JOIN ORDERS O ON O.ID=I.ORDER_ID WHERE I.ID=:id',[ItemId]));
+  Reload; FJobs.Locate('ID',ItemId,[]);
+  if FTools.Locate('ITEM_ID',ItemId,[]) then FPages.ActivePageIndex:=1 else FPages.ActivePageIndex:=0;
 end;
 procedure TfrmTooling.Selected(DataSet:TDataSet);
 begin
