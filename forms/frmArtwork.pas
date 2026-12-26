@@ -395,8 +395,11 @@ begin
   Frm := TfrmArtworkSubmit.Create(Self);
   try
     Frm.SetTarget(FItemId,FLatestId,FItemVersion);
-    if Frm.ShowModal=mrOk then OpenItem(FItemId);
+    if Frm.ShowModal<>mrOk then Exit;
+    OpenItem(FItemId);
   finally Frm.Free; end;
+  { Artwork usually arrives already approved; Cancel skips it. }
+  ExistingApprovalClick(nil);
 end;
 
 procedure TfrmArtworkHistory.SubmitClick(Sender: TObject);

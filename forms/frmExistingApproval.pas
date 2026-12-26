@@ -45,6 +45,8 @@ begin
  FNotes.SetBounds(16,302,640,108); FNotes.MaxLength:=1000; FNotes.ScrollBars:=ssVertical; FNotes.OnChange:=Changed;
  B:=TButton.Create(Self); B.Parent:=Self; B.SetBounds(16,442,190,30); B.Caption:='Record approval'; B.Default:=True; B.OnClick:=Save;
  B:=TButton.Create(Self); B.Parent:=Self; B.SetBounds(556,442,100,30); B.Caption:='Cancel'; B.Cancel:=True; B.ModalResult:=mrCancel;
+ { The usual answers; cleared FDirty lets Cancel close without asking. }
+ FContact.Text:='QC'; FReference.Text:='Email';
  OnCloseQuery:=Closing; FDirty:=False;
 end;
 procedure TfrmExistingApproval.Configure(const Context:TProofContext);
