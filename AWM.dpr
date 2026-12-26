@@ -39,6 +39,7 @@ uses
   uReportPrint in 'common\uReportPrint.pas',
   uReportData in 'common\uReportData.pas',
   frmReportPreview in 'forms\frmReportPreview.pas',
+  uNextStep in 'forms\uNextStep.pas',
   uCustomerHistory in 'common\uCustomerHistory.pas',
   uJobActivity in 'common\uJobActivity.pas',
   uOrderBrowser in 'common\uOrderBrowser.pas',

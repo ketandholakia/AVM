@@ -75,6 +75,7 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure ReloadBoard;
+    procedure FocusJob(ItemId:Int64);
   end;
 
 implementation
@@ -321,6 +322,9 @@ begin
   finally FQuery.EnableControls; FLoading:=False; end;
   Selected(FQuery);
 end;
+
+procedure TfrmProduction.FocusJob(ItemId:Int64);
+begin FQuery.Locate('ID',ItemId,[]); end;
 
 procedure TfrmProduction.ApplyStage;
 begin FQuery.Filtered:=False; if FTabs.TabIndex>0 then begin FQuery.Filter:='WORK_STATE = '''+StateCodes[FTabs.TabIndex]+''''; FQuery.Filtered:=True; end; FQuery.First; end;
