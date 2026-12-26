@@ -205,7 +205,10 @@ begin
 end;
 
 procedure TfrmArtworkSubmit.SetTarget(AItemId, ALatestId: Int64; AItemVersion: Integer);
-begin FItemId := AItemId; FLatestId := ALatestId; FItemVersion := AItemVersion; end;
+begin
+  FItemId := AItemId; FLatestId := ALatestId; FItemVersion := AItemVersion;
+  Caption := 'Submit artwork version - ' + VarToStr(AppDB.ExecScalar('SELECT JOB_NAME FROM ORDER_ITEMS WHERE ID=:id',[AItemId]));
+end;
 
 procedure TfrmArtworkSubmit.Changed(Sender: TObject);
 begin FDirty := True; end;
