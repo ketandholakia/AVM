@@ -42,6 +42,7 @@ type
     procedure EditJobClick(Sender: TObject);
     procedure OpenOrderClick(Sender: TObject);
     procedure HistoryClick(Sender: TObject);
+    procedure GridDblClick(Sender: TObject);
     procedure UploadClick(Sender: TObject);
     procedure RefreshClick(Sender: TObject);
     procedure OpenHistory(SubmitNow: Boolean);
@@ -437,7 +438,7 @@ begin
   FUpload := ButtonAt(Self,Top,'Submit version...',767,28,135,UploadClick);
   ButtonAt(Self,Top,'Versions / files',914,28,130,HistoryClick);
   ButtonAt(Self,Top,'Refresh',1056,28,85,RefreshClick);
-  LabelAt(Self,Top,'Double-click a job to view its artwork versions and files.',12,64,590,L);
+  LabelAt(Self,Top,'Double-click a job to edit it; Shift+double-click for artwork versions and approval.',12,64,590,L);
   FEditJob := ButtonAt(Self,Top,'Edit job',620,58,100,EditJobClick);
   FOpenOrder := ButtonAt(Self,Top,'Open order',730,58,110,OpenOrderClick);
   Bottom := TPanel.Create(Self); Bottom.Parent := Self; Bottom.Align := alBottom; Bottom.Height := 44; Bottom.BevelOuter := bvNone;
@@ -447,7 +448,7 @@ begin
   FTabs := TTabControl.Create(Self); FTabs.Parent := Self; FTabs.Align := alTop; FTabs.Height := 32;
   FTabs.OnChange := StageChanged;
   FQuery := TFDQuery.Create(Self); FQuery.Connection := AppDB.Conn;
-  FGrid := QueryGrid(Self,Self,FQuery); FGrid.OnDblClick := HistoryClick; FGrid.OnDrawColumnCell:=DrawCell;
+  FGrid := QueryGrid(Self,Self,FQuery); FGrid.OnDblClick := GridDblClick; FGrid.OnDrawColumnCell:=DrawCell;
   GridColumn(FGrid,'ORDER_NO','Order',160); GridColumn(FGrid,'CUSTOMER_NAME','Customer',180);
   GridColumn(FGrid,'CUST_PO_NO','Customer PO',150);
   GridColumn(FGrid,'JOB_NAME','Job Name',240); GridColumn(FGrid,'QTY','Quantity',90);
@@ -680,6 +681,14 @@ end;
 
 procedure TfrmArtworkBoard.HistoryClick(Sender: TObject);
 begin OpenHistory(False); end;
+
+procedure TfrmArtworkBoard.GridDblClick(Sender: TObject);
+begin
+  if not FQuery.Active or FQuery.IsEmpty then Exit;
+  if GetKeyState(VK_SHIFT)<0 then HistoryClick(Sender)
+  else if FEditJob.Enabled then EditJobClick(FEditJob)
+  else ShowMessage('This job cannot be edited. Shift+double-click to view its artwork versions and files.');
+end;
 
 procedure TfrmArtworkBoard.UploadClick(Sender: TObject);
 begin if FUpload.Enabled then OpenHistory(True); end;
