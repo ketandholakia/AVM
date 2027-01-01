@@ -16,7 +16,7 @@ is named AWM; its source repository is `ketandholakia/AVM`.
 
 ## Requirements
 
-- Windows and Delphi 12 Athens with VCL and FireDAC; the current target is Win32.
+- Windows and Delphi 13 Florence (built with 13.1) with VCL and FireDAC; the current target is Win32.
 - Firebird 5 server and command-line tools (`isql`, `gbak`).
 - A compatible **32-bit** Firebird client library available to the application.
 - For the PDF preview on the Documents screen: the Microsoft Edge WebView2
@@ -36,7 +36,7 @@ Open `AWM.dproj` in Delphi and build the Win32 target, or run:
 build.cmd
 ```
 
-The batch file expects Delphi at the standard Studio `23.0` installation path;
+The batch file expects Delphi at the standard Studio `37.0` installation path;
 adjust it if Delphi is installed elsewhere. The `AWM.cfg` file supplies the unit
 search paths. Obtain `fbclient.dll` from the matching Firebird distribution;
 compiled binaries and client libraries are not committed.

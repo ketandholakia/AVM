@@ -1,7 +1,7 @@
 # Native integration checks
 
 These harnesses exercise Firebird transactions and VCL screens. They require
-Windows, Delphi 12, Firebird 5 and a compatible 32-bit Firebird client.
+Windows, Delphi 13, Firebird 5 and a compatible 32-bit Firebird client.
 
 **Run only against a newly created disposable database.** The tests create and
 modify test users, customers, orders, artwork, permissions, triggers and CTP sets.
