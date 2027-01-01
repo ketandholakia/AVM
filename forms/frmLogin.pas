@@ -20,12 +20,13 @@ type
     pnlTop: TPanel;
     lblTitle, lblSub, lblUser, lblPassword, lblError, lblStatus: TLabel;
     edtUser, edtPassword: TEdit;
-    btnLogin, btnCancel: TButton;
+    btnLogin, btnCancel, btnSetup: TButton;
     procedure BuildUI;
     procedure LoadDevelopmentLogin;
     procedure DoLogin;
     procedure ShowError(const AMsg: string);
     procedure btnLoginClick(Sender: TObject);
+    procedure btnSetupClick(Sender: TObject);
     procedure edtKeyPress(Sender: TObject; var Key: Char);
   public
     constructor Create(AOwner: TComponent); override;
@@ -33,7 +34,7 @@ type
 
 implementation
 
-uses uAdmin,frmPassword;
+uses uAdmin,frmPassword,frmDbSetup;
 
 constructor TfrmLogin.Create(AOwner: TComponent);
 begin
@@ -123,6 +124,12 @@ begin
   lblStatus.Font.Color := clGrayText;
   lblStatus.Caption := '';
 
+  btnSetup := TButton.Create(Self);
+  btnSetup.Parent := Self;
+  btnSetup.SetBounds(32, 278, 130, 28);
+  btnSetup.Caption := 'Database setup...';
+  btnSetup.OnClick := btnSetupClick;
+
   btnLogin := TButton.Create(Self);
   btnLogin.Parent := Self;
   btnLogin.SetBounds(232, 278, 88, 28);
@@ -161,6 +168,15 @@ end;
 procedure TfrmLogin.btnLoginClick(Sender: TObject);
 begin
   DoLogin;
+end;
+
+procedure TfrmLogin.btnSetupClick(Sender: TObject);
+begin
+  if not RunDbSetupWizard then Exit;
+  { reconnect with the saved settings at the next sign-in }
+  AppDB.Disconnect;
+  ShowError('');
+  lblStatus.Caption := 'Database settings saved. Sign in to continue.';
 end;
 
 procedure TfrmLogin.DoLogin;

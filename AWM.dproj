@@ -96,6 +96,8 @@
         <DCCReference Include="datamodules\dmDB.pas"/>
         <DCCReference Include="datamodules\dmSession.pas"/>
         <DCCReference Include="common\uHash.pas"/>
+        <DCCReference Include="common\uDbSetup.pas"/>
+        <DCCReference Include="forms\frmDbSetup.pas"/>
         <DCCReference Include="common\uFormat.pas"/>
         <DCCReference Include="common\uCustomers.pas"/>
         <DCCReference Include="common\uJobs.pas"/>

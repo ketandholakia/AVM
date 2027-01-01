@@ -54,6 +54,20 @@ with its own fresh database:
 dcc32 -B -U"common;datamodules;forms;third_party\VittixDBGrid\source" -Ebuild\tests -NUbuild\tests tests\PasteJobsSmoke.dpr
 ```
 
+## Database setup test
+
+`DbWizardSmoke` covers the setup services and walks through the wizard. It needs
+no prepared database: it creates its own beside the executable, uses the login
+`AWM_SETUPTEST`, and removes both. Set `AWM_TEST_ADMIN_PASSWORD` to the local
+server's `SYSDBA` password, and pass the scripts folder:
+
+```bat
+dcc32 -B -U"common;datamodules;forms" -Ebuild\tests -NUbuild\tests tests\DbWizardSmoke.dpr
+build\tests\DbWizardSmoke.exe sql
+```
+
+Do not put "setup" in a test executable's name: Windows then asks to elevate it.
+
 ## CTP tests
 
 Run `CTPSmoke.exe` first on a fresh fixture, then `CTPUISmoke.exe` against that

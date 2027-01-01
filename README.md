@@ -43,6 +43,25 @@ compiled binaries and client libraries are not committed.
 
 ## Configure and initialize
 
+### Setup wizard
+
+Start `AWM.exe` without an `AWM.ini` beside it and the database setup wizard
+opens. Later, use **Database setup...** on the sign-in window or start with
+`--mode=setup`.
+
+- **Connect this PC to an existing AWM database:** for another workstation.
+  Needs only the application login and its password.
+- **Create or upgrade the database on the server:** needs a Firebird
+  administrator password and `isql` on the PC. It creates the database if the
+  file does not exist, applies the `sql` scripts, creates the application login
+  and grants it `AWM_RUNTIME`. Take a verified backup before an upgrade.
+
+The wizard writes `AWM.ini` only after the application login has connected, and
+never saves the administrator password. The application password is stored in
+plain text unless you clear that option and set `AWM_APP_PASSWORD` instead.
+
+### Manual setup
+
 1. Copy `AWM.ini.sample` to `AWM.ini` beside the executable.
 2. Set the Firebird host, database path, service-account username and artwork
    storage folder for your installation.

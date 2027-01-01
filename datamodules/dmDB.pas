@@ -55,6 +55,12 @@ type
       --mode=migrate to bootstrap a fresh, empty database. An empty Password
       means use AWM_APP_PASSWORD, then Database.Password from the INI. }
     procedure Connect(const Password: string = ''; AAllowUninitialised: Boolean = False);
+    { As Connect, but with a supplied configuration and password only: no INI
+      or environment fallback. Used by the database setup wizard. }
+    procedure ConnectWith(const Cfg: TAWMDbConfig; const Password: string;
+      AAllowUninitialised: Boolean);
+    { Creates an empty UTF8 database on the server. Fails if the file exists. }
+    procedure CreateDatabase(const Cfg: TAWMDbConfig; const Password: string);
     procedure Disconnect;
     function IsConnected: Boolean;
     { Reconnect with retry/backoff. Raises EConnectionLost after AAttempts. }
@@ -66,7 +72,7 @@ type
     procedure WithTx(const AProc: TProc);
     { Applies pending numbered migrations from ScriptsDir. Run only as the
       DDL-capable account (--mode=migrate). }
-    procedure Migrate(const ScriptsDir: string);
+    procedure Migrate(const ScriptsDir: string; const AProgress: TProc<string> = nil);
     { Sets / clears the app-user attribution context consumed by audit
       triggers. Must be called after Connect for triggers to record the human. }
     procedure SetAuditActor(const AUsername: string);
@@ -139,7 +145,6 @@ end;
 procedure TdmDB.Connect(const Password: string; AAllowUninitialised: Boolean);
 var
   Cfg: TAWMDbConfig;
-  V: Integer;
   Pw: string;
 begin
   Cfg := TAWMDbConfig.Load;
@@ -152,6 +157,14 @@ begin
     raise EConnectionLost.Create(
       'No database password supplied. Set AWM_APP_PASSWORD, or set Database.Password ' +
       'in AWM.ini for local development (see AWM.ini.sample).');
+  ConnectWith(Cfg, Pw, AAllowUninitialised);
+end;
+
+procedure TdmDB.ConnectWith(const Cfg: TAWMDbConfig; const Password: string;
+  AAllowUninitialised: Boolean);
+var
+  V: Integer;
+begin
   Conn.Close;
   Conn.Params.Clear;
   Conn.Params.DriverID := 'FB';
@@ -160,7 +173,7 @@ begin
   Conn.Params.Values['Port'] := IntToStr(Cfg.Port);
   Conn.Params.Database := Cfg.Path;
   Conn.Params.UserName := Cfg.User;
-  Conn.Params.Password := Pw;
+  Conn.Params.Password := Password;
   Conn.Params.Values['CharacterSet'] := 'UTF8';
   Conn.Params.Values['ExtendedMetadata'] := 'False';
   Conn.Params.Values['WireCrypt'] := 'Enabled';
@@ -170,7 +183,7 @@ begin
   if not AAllowUninitialised then
   begin
     if V = 0 then
-      raise ESchemaStale.Create('Database is not initialised. Run AWM.exe --mode=migrate first.');
+      raise ESchemaStale.Create('Database is not initialised. Run Database setup from the sign-in window.');
     if V <> REQUIRED_DB_VERSION then
       raise ESchemaStale.Create(Format(
         'Database schema version %d is not supported by this build (expected %d). Contact your administrator.',
@@ -370,8 +383,12 @@ begin
     raise Exception.CreateFmt('Cannot create isql log file: %s',
       [SysErrorMessage(GetLastError)]);
   try
-    Cmd := Format('"%s" -user "%s" -password "%s" -charset UTF8 "%s" -b -i "%s"',
-      [AIsql, AUser, APassword, AConnStr, AScriptFile]);
+    if AConnStr = '' then
+      { the script itself names the database and the credentials }
+      Cmd := Format('"%s" -q -b -i "%s"', [AIsql, AScriptFile])
+    else
+      Cmd := Format('"%s" -user "%s" -password "%s" -charset UTF8 "%s" -b -i "%s"',
+        [AIsql, AUser, APassword, AConnStr, AScriptFile]);
     FillChar(SI, SizeOf(SI), 0);
     SI.cb := SizeOf(SI);
     SI.dwFlags := STARTF_USESTDHANDLES;
@@ -397,7 +414,43 @@ begin
   end;
 end;
 
-procedure TdmDB.Migrate(const ScriptsDir: string);
+procedure TdmDB.CreateDatabase(const Cfg: TAWMDbConfig; const Password: string);
+  function Quoted(const S: string): string;
+  begin
+    Result := '''' + StringReplace(S, '''', '''''', [rfReplaceAll]) + '''';
+  end;
+var
+  Script, LogFile, LogText: string;
+  Code: Integer;
+  Utf8: TUTF8Encoding;
+begin
+  Script := TPath.Combine(TPath.GetTempPath,
+    Format('awm_create_%d_%d.sql', [GetCurrentProcessId, GetTickCount]));
+  Utf8 := TUTF8Encoding.Create(False);   { isql rejects a byte order mark }
+  try
+    { credentials go in the script, not on the command line }
+    TFile.WriteAllText(Script, Format(
+      'CREATE DATABASE %s USER %s PASSWORD %s DEFAULT CHARACTER SET UTF8;' + sLineBreak,
+      [Quoted(Format('%s/%d:%s', [Cfg.Host, Cfg.Port, Cfg.Path])),
+       Quoted(Cfg.User), Quoted(Password)]), Utf8);
+    try
+      Code := RunIsqlScript(FindIsql, '', Script, '', '', LogFile);
+    finally
+      System.SysUtils.DeleteFile(Script);
+    end;
+  finally
+    Utf8.Free;
+  end;
+  LogText := '';
+  if Code <> 0 then
+    LogText := Trim(TFile.ReadAllText(LogFile));
+  System.SysUtils.DeleteFile(LogFile);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Could not create the database (isql exit %d): %s',
+      [Code, LogText]);
+end;
+
+procedure TdmDB.Migrate(const ScriptsDir: string; const AProgress: TProc<string>);
 { Applies pending numbered migrations by piping each script through
   isql.exe, Firebird's own script runner. The SQL files are authored
   isql-safe (SET TERM blocks, per-statement grants, explicit COMMITs) and
@@ -432,6 +485,8 @@ begin
     if N <= Cur then
       Continue;
 
+    if Assigned(AProgress) then
+      AProgress('Applying ' + TPath.GetFileName(F));
     ExitCode := RunIsqlScript(Isql, DbConn, F, Conn.Params.UserName,
       Conn.Params.Password, LogFile);
     if ExitCode <> 0 then

@@ -2,7 +2,9 @@ program AWM;
 
 { AWM - Order / Artwork / Prepress Management
   Modes:
-    (no args)          login, then main window
+    (no args)          login, then main window; the database setup wizard
+                       first if there is no AWM.ini
+    --mode=setup       run the database setup wizard, then continue to login
     --mode=migrate     apply pending SQL migrations then exit
     --scripts=<dir>    override the scripts folder (default: .\sql)
     --password=<pw>    migration account password (or AWM_MIGRATE_PASSWORD env var)
@@ -15,6 +17,8 @@ uses
   FireDAC.VCLUI.Wait,   { VCL wait-cursor provider; resolved by GUID at runtime }
   FireDAC.DApt,        { registers the query data-adapter factory }
   uHash in 'common\uHash.pas',
+  uDbSetup in 'common\uDbSetup.pas',
+  frmDbSetup in 'forms\frmDbSetup.pas',
   uFormat in 'common\uFormat.pas',
   uCustomers in 'common\uCustomers.pas',
   uJobs in 'common\uJobs.pas',
@@ -144,6 +148,11 @@ begin
       end;
       Exit;
     end;
+
+    if HasParam('--mode=setup') or not FileExists(IniPath) then
+      { cancelling on an unconfigured PC leaves nothing to sign in to }
+      if not RunDbSetupWizard(ScriptsDir) and not FileExists(IniPath) then
+        Exit;
 
     with TfrmLogin.Create(nil) do
     try

@@ -1,5 +1,6 @@
 # AWM sample configuration
-# Copy to AWM.ini next to AWM.exe and adjust for your environment.
+# AWM.exe offers a setup wizard that writes AWM.ini when there is none.
+# To configure by hand, copy this to AWM.ini next to AWM.exe and adjust it.
 #
 # Database connection uses a shared Firebird service account (least privilege).
 # Use AWM_APP_PASSWORD for normal runs. For local development only, optionally
