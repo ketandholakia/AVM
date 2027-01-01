@@ -78,6 +78,8 @@ uses
   frmJobActivity in 'forms\frmJobActivity.pas',
   frmUserACL in 'forms\frmUserACL.pas';
 
+{$R *.res}
+
 var
   MigrateMode: Boolean;
   LoginAccepted: Boolean;
