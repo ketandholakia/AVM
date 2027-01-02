@@ -7,7 +7,7 @@ interface
 
 uses
   Winapi.Windows, System.SysUtils, System.Classes, System.UITypes,
-  Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics,
+  Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Dialogs,
   uDbSetup;
 
 type
@@ -26,7 +26,7 @@ type
     lblConfirm: TLabel;
     chkReset, chkBackup, chkSave: TCheckBox;
     memLog: TMemo;
-    btnBack, btnNext, btnClose: TButton;
+    btnBack, btnNext, btnClose, btnBrowse: TButton;
     procedure BuildUI;
     function AddLabel(AParent: TWinControl; X, Y, W, H: Integer; const Text: string): TLabel;
     function AddEdit(AParent: TWinControl; X, Y, W: Integer; const Title, AName: string): TEdit;
@@ -37,6 +37,8 @@ type
     procedure Log(const Line: string);
     procedure BackClick(Sender: TObject);
     procedure NextClick(Sender: TObject);
+    procedure BrowseClick(Sender: TObject);
+    procedure HostChanged(Sender: TObject);
     procedure Closing(Sender: TObject; var CanClose: Boolean);
   public
     constructor Create(AOwner: TComponent); override;
@@ -55,6 +57,16 @@ const
   PAGE_SERVER = 1;
   PAGE_LOGIN = 2;
   PAGE_RUN = 3;
+
+{ A file dialog shows this PC's disks, so it only suits a server on this PC. }
+function IsThisPC(const Host: string): Boolean;
+var
+  Name: string;
+begin
+  Name := Trim(Host);
+  Result := SameText(Name, 'localhost') or (Name = '127.0.0.1') or (Name = '::1') or
+    SameText(Name, GetEnvironmentVariable('COMPUTERNAME'));
+end;
 
 function RunDbSetupWizard(const AScriptsDir: string): Boolean;
 var
@@ -179,9 +191,17 @@ begin
   edtHost := AddEdit(FPages[PAGE_SERVER], 24, 8, 400, 'Server name or address', 'Host');
   edtPort := AddEdit(FPages[PAGE_SERVER], 436, 8, 100, 'Port', 'Port');
   edtPort.NumbersOnly := True;
-  edtPath := AddEdit(FPages[PAGE_SERVER], 24, 70, 512, 'Database file, as the server sees it', 'DatabasePath');
+  edtPath := AddEdit(FPages[PAGE_SERVER], 24, 70, 412, 'Database file, as the server sees it', 'DatabasePath');
+  btnBrowse := TButton.Create(Self);
+  btnBrowse.Name := 'BrowseDatabase';
+  btnBrowse.Parent := FPages[PAGE_SERVER];
+  btnBrowse.SetBounds(444, 89, 92, 27);
+  btnBrowse.Caption := 'Browse...';
+  btnBrowse.OnClick := BrowseClick;
+  edtHost.OnChange := HostChanged;
   AddLabel(FPages[PAGE_SERVER], 24, 120, 512, 36,
-    'For example C:\data\awm.fdb. The folder must already exist on the server.');
+    'For example C:\data\awm.fdb. The folder must already exist on the server. ' +
+    'Browse works when the server is this PC.');
   edtArtwork := AddEdit(FPages[PAGE_SERVER], 24, 172, 512, 'Artwork storage folder', 'ArtworkRoot');
   AddLabel(FPages[PAGE_SERVER], 24, 222, 512, 54,
     'A shared folder that every workstation can reach, such as \\server\awm-artwork. ' +
@@ -225,6 +245,45 @@ begin
   btnClose := Button(436, 'Cancel');
   btnClose.Cancel := True;
   btnClose.ModalResult := mrCancel;
+end;
+
+procedure TfrmDbSetup.HostChanged(Sender: TObject);
+begin
+  btnBrowse.Enabled := IsThisPC(edtHost.Text);
+end;
+
+procedure TfrmDbSetup.BrowseClick(Sender: TObject);
+var
+  Dialog: TOpenDialog;
+  Folder: string;
+begin
+  { a new installation may name a file that does not exist yet }
+  if rbProvision.Checked then
+  begin
+    Dialog := TSaveDialog.Create(Self);
+    Dialog.Title := 'Choose or name the database file';
+    Dialog.Options := [ofPathMustExist, ofEnableSizing, ofNoChangeDir];
+  end
+  else
+  begin
+    Dialog := TOpenDialog.Create(Self);
+    Dialog.Title := 'Choose the database file';
+    Dialog.Options := [ofFileMustExist, ofPathMustExist, ofEnableSizing, ofNoChangeDir];
+  end;
+  try
+    Dialog.Filter := 'Firebird databases (*.fdb)|*.fdb|All files (*.*)|*.*';
+    Dialog.DefaultExt := 'fdb';
+    Folder := ExtractFilePath(Trim(edtPath.Text));
+    if DirectoryExists(Folder) then
+    begin
+      Dialog.InitialDir := Folder;
+      Dialog.FileName := ExtractFileName(Trim(edtPath.Text));
+    end;
+    if Dialog.Execute(Handle) then
+      edtPath.Text := Dialog.FileName;
+  finally
+    Dialog.Free;
+  end;
 end;
 
 function TfrmDbSetup.Collect: TDbSetup;

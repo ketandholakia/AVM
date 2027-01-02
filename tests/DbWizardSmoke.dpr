@@ -105,6 +105,10 @@ begin
   Check(Edit('DatabasePath').Showing,'wizard keeps the page when the path is empty');
   Edit('Host').Text:='localhost'; Edit('Port').Text:='3050'; Edit('DatabasePath').Text:=DbFile('wizard');
   Edit('ArtworkRoot').Text:='artwork-files';
+  Edit('Host').Text:='some-other-server';
+  Check(not TButton(Form.FindComponent('BrowseDatabase')).Enabled,'browse is off for a server elsewhere');
+  Edit('Host').Text:='localhost';
+  Check(TButton(Form.FindComponent('BrowseDatabase')).Enabled,'browse is on for this PC');
   Shot('wizard-2-server');
   Click('Next >');
   Edit('AdminUser').Text:='SYSDBA'; Edit('AdminPassword').Text:=AdminPassword;
