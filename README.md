@@ -50,14 +50,17 @@ opens. Later, use **Database setup...** on the sign-in window or start with
 `--mode=setup`.
 
 - **Connect this PC to an existing AWM database:** for another workstation.
-  Needs only the application login and its password.
+  Needs only the database login and its password.
 - **Create or upgrade the database on the server:** needs a Firebird
   administrator password and `isql` on the PC. It creates the database if the
-  file does not exist, applies the `sql` scripts, creates the application login
+  file does not exist, applies the `sql` scripts, creates the database login
   and grants it `AWM_RUNTIME`. Take a verified backup before an upgrade.
 
-The wizard writes `AWM.ini` only after the application login has connected, and
-never saves the administrator password. The application password is stored in
+The database login is the Firebird account AWM connects with. It is not a name
+anyone types in the sign-in window: AWM users are created inside AWM.
+
+The wizard writes `AWM.ini` only after the database login has connected, and
+never saves the administrator password. The database login password is stored in
 plain text unless you clear that option and set `AWM_APP_PASSWORD` instead.
 
 ### Manual setup

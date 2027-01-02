@@ -179,7 +179,7 @@ begin
   rbConnect.SetBounds(24, 16, 512, 22);
   rbConnect.Caption := 'Connect this PC to an existing AWM database';
   AddLabel(FPages[PAGE_MODE], 44, 42, 490, 36,
-    'For another workstation. You need the application login and its password.');
+    'For another workstation. You need the database login and its password.');
   rbProvision := TRadioButton.Create(Self);
   rbProvision.Parent := FPages[PAGE_MODE];
   rbProvision.SetBounds(24, 96, 512, 22);
@@ -214,8 +214,8 @@ begin
   edtAdminUser := AddEdit(pnlAdmin, 24, 8, 250, 'Administrator login (not saved)', 'AdminUser');
   edtAdminPassword := AddEdit(pnlAdmin, 286, 8, 250, 'Administrator password', 'AdminPassword');
   edtAdminPassword.PasswordChar := '*';
-  edtAppUser := AddEdit(FPages[PAGE_LOGIN], 24, 70, 512, 'Application login', 'AppUser');
-  edtAppPassword := AddEdit(FPages[PAGE_LOGIN], 24, 124, 250, 'Application password', 'AppPassword');
+  edtAppUser := AddEdit(FPages[PAGE_LOGIN], 24, 70, 512, 'Database login AWM connects with (not your sign-in name)', 'AppUser');
+  edtAppPassword := AddEdit(FPages[PAGE_LOGIN], 24, 124, 250, 'Database login password', 'AppPassword');
   edtAppPassword.PasswordChar := '*';
   edtConfirm := AddEdit(FPages[PAGE_LOGIN], 286, 124, 250, '', 'ConfirmPassword');
   edtConfirm.PasswordChar := '*';
@@ -224,7 +224,7 @@ begin
   AddLabel(FPages[PAGE_LOGIN], 44, 204, 492, 18,
     'Other PCs and databases on this server that use the login are affected.');
   chkBackup := Check(FPages[PAGE_LOGIN], 232, 'If upgrading: AWM is closed everywhere and I have a verified backup');
-  chkSave := Check(FPages[PAGE_LOGIN], 272, 'Save the application password in AWM.ini (plain text)');
+  chkSave := Check(FPages[PAGE_LOGIN], 272, 'Save the database login password in AWM.ini (plain text)');
   AddLabel(FPages[PAGE_LOGIN], 44, 294, 492, 36,
     'If not saved, set AWM_APP_PASSWORD on this PC before signing in.');
 
@@ -319,7 +319,7 @@ begin
   begin
     ValidateDbSetup(S);
     if (S.Mode = smProvision) and (edtConfirm.Text <> S.AppPassword) then
-      raise Exception.Create('The two application passwords do not match.');
+      raise Exception.Create('The two database login passwords do not match.');
   end;
 end;
 
@@ -380,6 +380,7 @@ begin
       RunDbSetup(S, FScriptsDir, IniPath,
         procedure(Line: string) begin Log(Line); end);
       FDone := True;
+      Log('To sign in, use your AWM user name and password, not the database login.');
       if (GetEnvironmentVariable('AWM_APP_PASSWORD') <> '') and
          (GetEnvironmentVariable('AWM_APP_PASSWORD') <> S.AppPassword) then
         Log('Warning: AWM_APP_PASSWORD is set on this PC to a different password ' +

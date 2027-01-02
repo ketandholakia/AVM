@@ -92,9 +92,9 @@ begin
   Require(Trim(S.Host) <> '', 'Enter the Firebird server name.');
   Require((S.Port > 0) and (S.Port <= 65535), 'Enter a port from 1 to 65535.');
   Require(Trim(S.Path) <> '', 'Enter the database path as the server sees it.');
-  Require(IsPlainName(S.AppUser), 'The application login must start with a letter ' +
+  Require(IsPlainName(S.AppUser), 'The database login must start with a letter ' +
     'and contain only letters, digits, _ or $.');
-  Require(S.AppPassword <> '', 'Enter the application login password.');
+  Require(S.AppPassword <> '', 'Enter the database login password.');
   Require(not S.SavePassword or SurvivesIni(S.AppPassword),
     'This password cannot be stored in AWM.ini. Avoid leading or trailing spaces, ' +
     'surrounding quotes and unusual characters.');
@@ -103,7 +103,7 @@ begin
     Require(IsPlainName(S.AdminUser), 'Enter the administrator login, for example SYSDBA.');
     Require(S.AdminPassword <> '', 'Enter the administrator password.');
     Require(not SameText(S.AppUser, 'SYSDBA') and not SameText(S.AppUser, S.AdminUser),
-      'Use a separate, limited login for the application, such as AWM_APP.');
+      'Use a separate, limited database login for AWM, such as AWM_APP.');
   end;
 end;
 
@@ -235,7 +235,7 @@ procedure VerifyAppLogin(const S: TDbSetup; const Log: TProc<string>);
 var
   DB: TdmDB;
 begin
-  Log('Testing the application login');
+  Log('Testing the database login');
   DB := TdmDB.Create(nil);
   try
     DB.ConnectWith(ConfigFor(S, S.AppUser), S.AppPassword, False);
